@@ -322,6 +322,62 @@ def bubble_fn(px, py, w, h):
     return (*col, a)
 
 
+def jelly_fn(px, py, w, h, openness, ang):
+    # openness 1 是伞盖摊开，0 是收起来。触手根部安静，波传到尖端。
+    ry = h * 0.18 * (1.08 - 0.30 * openness)
+    rx = w * 0.42 * (0.88 + 0.30 * openness)
+    bell_cy = h * (0.30 - 0.04 * openness)
+    bell = cov_ell(px, py, w * 0.50, bell_cy, rx, ry)
+    cut = bell_cy + ry * 0.15
+    if py > cut:
+        bell *= max(0.0, 1 - (py - cut) / (h * 0.08))
+    lip = cov_ell(px, py, w * 0.50, cut, rx * 0.92, max(h * 0.05, 0.8))
+    spots = 0
+    for cx, cy, r in ((0.38, 0.16, 0.07), (0.62, 0.14, 0.06), (0.50, 0.22, 0.055)):
+        spots = max(
+            spots,
+            cov_ell(px, py, w * cx, bell_cy - h * 0.04 + h * cy * 0.2, max(w * r, 0.7), max(h * r, 0.7)),
+        )
+    tent = 0
+    length = 0.50 + 0.08 * openness
+    specs = ((0.30, -1.0, 0.0), (0.43, -0.35, 1.3), (0.57, 0.35, 2.4), (0.70, 1.0, 3.6))
+    for cx, side, phase in specs:
+        for k in range(16):
+            t = k / 15
+            yy = 0.34 + t * length
+            grow = t * t
+            wave = math.sin(ang * 1.35 - t * 4.2 + phase)
+            xx = cx + side * 0.06 * grow + 0.08 * wave * grow
+            rad_x = max(w * (0.045 - t * 0.018), 0.85)
+            tent = max(tent, cov_ell(px, py, w * xx, h * yy, rad_x, max(h * 0.035, 0.7), feather=0.5))
+    if tent > bell and tent > lip and tent > spots:
+        glow = 0.6 + 0.4 * tent
+        return (186, 246, 255, min(1.0, tent * glow))
+    a = max(bell, lip * 0.85, spots)
+    if a <= 0:
+        return (0, 0, 0, 0)
+    col = mix((150, 206, 226), (214, 176, 224), clamp01(px / w))
+    if lip > 0.35 and py > h * 0.22:
+        col = mix(col, (236, 224, 246), 0.4)
+    if spots > 0.35:
+        col = mix(col, (255, 246, 214), spots * 0.75)
+    col, a = rim(col, min(a, 0.94))
+    return (*col, a)
+
+
+def make_jelly_frames():
+    # 0..3 歇着，伞盖张开，触手自己摆。4..7 撑一下。
+    w, h = 26, 34
+    frames = []
+    poses = [(1.0, 0.0), (1.0, 1.6), (0.92, 3.2), (0.85, 4.8), (0.70, 5.2), (0.32, 5.8), (0.08, 6.3), (0.48, 6.9)]
+    for openness, ang in poses:
+        c = Canvas(w, h)
+        c.paint(lambda p, q, openness=openness, ang=ang: jelly_fn(p, q, w, h, openness, ang), scale=3)
+        frames.append(c)
+        print(f"sprite jelly {w}x{h} open {openness:.2f}")
+    return frames
+
+
 def pellet_fn(px, py, w, h):
     a = cov_ell(px, py, w * 0.5, h * 0.52, w * 0.42, h * 0.40, feather=0.25)
     if a <= 0:
@@ -525,6 +581,7 @@ def main():
         print(f"sprite {name}_s {made[name + '_s'].w}x{made[name + '_s'].h}")
 
     ordered = [made[n] for n in SPRITES]
+    ordered.extend(make_jelly_frames())
     (OUT / "sprites.bin").write_bytes(pack_sprites(ordered))
     bg, bg_img = make_background(False)
     dim, _ = make_background(True)

@@ -160,6 +160,70 @@ Rect blit_shear(const Sprite* sprite, int dx, int dy, int phase, int amp) {
     return r;
 }
 
+static int Isqrt(int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    int x = n;
+    int y = (x + 1) / 2;
+    while (y < x) {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    return x;
+}
+
+Rect blit_tilt(const Sprite* sprite, int dx, int dy, int lean_q8) {
+    if (sprite == nullptr || sprite->rgb == nullptr) {
+        return {};
+    }
+    const int sw = sprite->w;
+    const int sh = sprite->h;
+    const int hyp = Isqrt(256 * 256 + lean_q8 * lean_q8);
+    const int cos_q15 = hyp > 0 ? (256 * 32768) / hyp : 32768;
+    const int sin_q15 = hyp > 0 ? (lean_q8 * 32768) / hyp : 0;
+    const int abs_c = cos_q15 < 0 ? -cos_q15 : cos_q15;
+    const int abs_s = sin_q15 < 0 ? -sin_q15 : sin_q15;
+    const int out_w = ((sw * abs_c + sh * abs_s) >> 15) + 2;
+    const int out_h = ((sw * abs_s + sh * abs_c) >> 15) + 2;
+    const int cx = dx + sw / 2;
+    const int cy = dy + sh / 2;
+    const int ox = cx - out_w / 2;
+    const int oy = cy - out_h / 2;
+    const int src_cx = sw / 2;
+    const int src_cy = sh / 2;
+    uint16_t* fb = display_fb();
+    for (int y = 0; y < out_h; ++y) {
+        const int yy = oy + y;
+        if ((unsigned)yy >= kScreenH) {
+            continue;
+        }
+        const int ry = yy - cy;
+        for (int x = 0; x < out_w; ++x) {
+            const int xx = ox + x;
+            if ((unsigned)xx >= kScreenW) {
+                continue;
+            }
+            const int rx = xx - cx;
+            const int sx = src_cx + ((rx * cos_q15 + ry * sin_q15) >> 15);
+            const int sy = src_cy + ((-rx * sin_q15 + ry * cos_q15) >> 15);
+            if ((unsigned)sx >= static_cast<unsigned>(sw) || (unsigned)sy >= static_cast<unsigned>(sh)) {
+                continue;
+            }
+            const int si = sy * sw + sx;
+            const int a = sprite->alpha[si];
+            if (a < 8) {
+                continue;
+            }
+            uint16_t& dst = fb[yy * kScreenW + xx];
+            dst = Blend(dst, sprite->rgb[si], a);
+        }
+    }
+    Rect r = MakeRect(ox, oy, out_w, out_h);
+    display_dirty_add(r.y, r.h);
+    return r;
+}
+
 Rect blit_image(const Sprite* sprite, int dx, int dy) {
     if (sprite == nullptr || sprite->rgb == nullptr) {
         return {};

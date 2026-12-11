@@ -60,12 +60,30 @@ struct Plant : Actor {
     float speed = 70;
 };
 
+struct Jelly : Actor {
+    float x = 0;
+    float y = 0;
+    float phase = 0;
+    float cycle = 1.6f;
+    float pulse_at = 0.72f;
+    float rise = 22;
+    float sink = 5;
+    float lean = 0.28f;
+    int lean_sign = 1;
+    int pulses_left = 0;
+    int frame = 0;
+    bool on = false;
+    bool leaving = false;
+};
+
 Fish s_fish[kFishCount];
 Mover s_pellets[kPelletCount];
 Mover s_bubbles[kBubbleCount];
 Plant s_plants[kPlantCount];
+Jelly s_jelly;
 int s_next_kind = 0;
 float s_enter_in = 0.4f;
+float s_jelly_wait = 8;
 float s_bubble_timer = 0.4f;
 int s_frames = 0;
 float s_fps_acc = 0;
@@ -292,6 +310,112 @@ void UpdateFish(Fish& f, float dt) {
     }
 }
 
+float NextJellyWait() {
+    const float r = Randf(0.0f, 1.0f);
+    if (r < 0.22f) {
+        return Randf(7.0f, 16.0f);
+    }
+    if (r < 0.78f) {
+        return Randf(18.0f, 42.0f);
+    }
+    return Randf(42.0f, 78.0f);
+}
+
+void BeginJellyCycle() {
+    s_jelly.cycle = s_jelly.leaving ? Randf(0.9f, 1.3f) : Randf(1.15f, 2.35f);
+    s_jelly.pulse_at = s_jelly.leaving ? Randf(0.35f, 0.5f) : Randf(0.64f, 0.84f);
+    s_jelly.rise = s_jelly.leaving ? Randf(28.0f, 42.0f) : Randf(16.0f, 34.0f);
+    s_jelly.sink = s_jelly.leaving ? 0.0f : Randf(2.0f, 8.0f);
+    if (s_jelly.x < 28.0f) {
+        s_jelly.lean_sign = 1;
+    } else if (s_jelly.x > static_cast<float>(kScreenW) - 54.0f) {
+        s_jelly.lean_sign = -1;
+    }
+    s_jelly.lean = Randf(0.22f, 0.40f) * static_cast<float>(s_jelly.lean_sign);
+    s_jelly.phase = 0;
+}
+
+void SpawnJelly() {
+    s_jelly.on = true;
+    s_jelly.leaving = false;
+    s_jelly.x = Randf(18.0f, static_cast<float>(kScreenW - 46));
+    s_jelly.y = static_cast<float>(kScreenH + 2);
+    s_jelly.pulses_left = 5 + static_cast<int>(esp_random() % 7);
+    s_jelly.lean_sign = (esp_random() & 1) != 0 ? 1 : -1;
+    s_jelly.prev.valid = false;
+    BeginJellyCycle();
+    s_jelly.phase = s_jelly.pulse_at;
+}
+
+void UpdateJelly(float dt) {
+    if (!s_jelly.on) {
+        s_jelly_wait -= dt;
+        if (s_jelly_wait <= 0) {
+            SpawnJelly();
+        }
+        return;
+    }
+    s_jelly.phase += dt / s_jelly.cycle;
+    if (s_jelly.phase >= 1.0f) {
+        s_jelly.phase -= 1.0f;
+        if (s_jelly.pulses_left > 0) {
+            s_jelly.pulses_left -= 1;
+        }
+        if (s_jelly.pulses_left <= 0) {
+            s_jelly.leaving = true;
+        }
+        BeginJellyCycle();
+    }
+    const bool pulsing = s_jelly.phase >= s_jelly.pulse_at;
+    if (pulsing) {
+        const float span = 1.0f - s_jelly.pulse_at;
+        const float u = (s_jelly.phase - s_jelly.pulse_at) / span;
+        const float window = span * s_jelly.cycle;
+        const float speed = s_jelly.rise * 1.5707963f / window;
+        const float dy = speed * sinf(u * 3.1415926f) * dt;
+        s_jelly.y -= dy;
+        s_jelly.x += dy * s_jelly.lean;
+        const int step = static_cast<int>(sinf(u * 3.1415926f) * 2.99f);
+        s_jelly.frame = 4 + step;
+    } else {
+        float sink = s_jelly.sink;
+        if (!s_jelly.leaving && s_jelly.y > kScreenH * 0.5f) {
+            sink *= 0.35f;
+        }
+        s_jelly.y += sink * dt;
+        s_jelly.x += sink * dt * s_jelly.lean * 0.4f;
+        const int step = static_cast<int>((s_jelly.phase / s_jelly.pulse_at) * 4.0f);
+        s_jelly.frame = step > 3 ? 3 : step;
+    }
+    if (s_jelly.x < 4.0f) {
+        s_jelly.x = 4.0f;
+    } else if (s_jelly.x > static_cast<float>(kScreenW) - 30.0f) {
+        s_jelly.x = static_cast<float>(kScreenW) - 30.0f;
+    }
+    const Sprite* sp = assets_sprite(kSpJelly0);
+    const float h = sp != nullptr ? static_cast<float>(sp->h) : 34.0f;
+    if (s_jelly.y < -h - 6.0f || s_jelly.y > kScreenH + h) {
+        s_jelly.on = false;
+        s_jelly.leaving = false;
+        s_jelly.prev.valid = false;
+        s_jelly_wait = NextJellyWait();
+    }
+}
+
+void DrawJelly() {
+    if (!s_jelly.on) {
+        s_jelly.prev.valid = false;
+        return;
+    }
+    const int frame = s_jelly.frame < 0 ? 0 : (s_jelly.frame > 7 ? 7 : s_jelly.frame);
+    const Sprite* sp = assets_sprite(kSpJelly0 + frame);
+    if (sp == nullptr) {
+        return;
+    }
+    const int lean_q8 = static_cast<int>(s_jelly.lean * 256.0f);
+    s_jelly.prev = blit_tilt(sp, static_cast<int>(s_jelly.x), static_cast<int>(s_jelly.y), lean_q8);
+}
+
 void DrawFish(Fish& f) {
     if (!f.on) {
         f.prev.valid = false;
@@ -322,6 +446,7 @@ void DrawAll() {
         const Sprite* sp = assets_sprite(p.id);
         p.prev = blit_shear(sp, p.x, p.y, static_cast<int>(p.phase) & 255, p.amp);
     }
+    DrawJelly();
     for (Fish& f : s_fish) {
         DrawFish(f);
     }
@@ -348,6 +473,8 @@ void DrawAll() {
 void tank_init() {
     s_next_kind = 0;
     s_enter_in = 0.2f;
+    s_jelly.on = false;
+    s_jelly_wait = Randf(6.0f, 18.0f);
     const int plant_x[kPlantCount] = {6, 70, 148, 196};
     const int plant_id[kPlantCount] = {kSpPlantA, kSpPlantB, kSpPlantA, kSpPlantB};
     for (int i = 0; i < kPlantCount; ++i) {
@@ -400,6 +527,7 @@ void tank_frame(float dt, bool fresh_background) {
         for (Mover& m : s_bubbles) {
             Invalidate(m);
         }
+        Invalidate(s_jelly);
     } else {
         for (Fish& f : s_fish) {
             Restore(f);
@@ -413,6 +541,7 @@ void tank_frame(float dt, bool fresh_background) {
         for (Mover& m : s_bubbles) {
             Restore(m);
         }
+        Restore(s_jelly);
     }
 
     for (Plant& p : s_plants) {
@@ -425,6 +554,7 @@ void tank_frame(float dt, bool fresh_background) {
     for (Fish& f : s_fish) {
         UpdateFish(f, dt);
     }
+    UpdateJelly(dt);
 
     for (Mover& p : s_pellets) {
         if (!p.on) {
