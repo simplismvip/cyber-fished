@@ -21,6 +21,7 @@ idf_component_register(
         "clock_scene.cpp"
         "heart_scene.cpp"
         "count_scene.cpp"
+        "photo_scene.cpp"
     INCLUDE_DIRS "."
     EMBED_FILES
         "generated/bg.rgb565"
