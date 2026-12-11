@@ -15,6 +15,9 @@ idf_component_register(
         "solar_scene.cpp"
         "firework_scene.cpp"
         "firefly_scene.cpp"
+        "moon_scene.cpp"
+        "rose_scene.cpp"
+        "petal_scene.cpp"
     INCLUDE_DIRS "."
     EMBED_FILES
         "generated/bg.rgb565"

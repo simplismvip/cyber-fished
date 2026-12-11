@@ -8,6 +8,9 @@
 #include "bars_scene.hpp"
 #include "flame_scene.hpp"
 #include "firefly_scene.hpp"
+#include "moon_scene.hpp"
+#include "petal_scene.hpp"
+#include "rose_scene.hpp"
 #include "firework_scene.hpp"
 #include "solar_scene.hpp"
 #include "tree_scene.hpp"
@@ -32,7 +35,7 @@ uint8_t LoadScene() {
         nvs_get_u8(handle, "scene", &scene);
         nvs_close(handle);
     }
-    return scene > 7 ? 0 : scene;
+    return scene > 10 ? 0 : scene;
 }
 
 void SaveScene(uint8_t scene) {
@@ -84,7 +87,7 @@ extern "C" void app_main(void) {
         aht20_poll();
         const ButtonEvent ev = button_poll();
         if (ev == ButtonEvent::Short) {
-            scene = static_cast<uint8_t>((scene + 1) % 8);
+            scene = static_cast<uint8_t>((scene + 1) % 11);
             SaveScene(scene);
             entered = true;
             const char* name = "tank";
@@ -102,6 +105,12 @@ extern "C" void app_main(void) {
                 name = "firework";
             } else if (scene == 7) {
                 name = "firefly";
+            } else if (scene == 8) {
+                name = "moon";
+            } else if (scene == 9) {
+                name = "rose";
+            } else if (scene == 10) {
+                name = "petal";
             }
             ESP_LOGI(kTag, "scene %s", name);
         } else if (ev == ButtonEvent::Long && scene == 0) {
@@ -122,8 +131,14 @@ extern "C" void app_main(void) {
             solar_frame(dt);
         } else if (scene == 6) {
             firework_frame(dt);
-        } else {
+        } else if (scene == 7) {
             firefly_frame(dt);
+        } else if (scene == 8) {
+            moon_frame(dt);
+        } else if (scene == 9) {
+            rose_frame(dt);
+        } else {
+            petal_frame(dt);
         }
         entered = false;
 
