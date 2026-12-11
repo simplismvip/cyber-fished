@@ -3,16 +3,28 @@
 #include "display.hpp"
 
 #include <cmath>
+#include <cstring>
 
 namespace {
 
 constexpr int kCx = 120;
 constexpr int kCy = 132;
+constexpr int kN = 480;
 constexpr float kTau = 6.2831853f;
 constexpr float kBase = 5.05f;
-constexpr int kSteps = 280;
-constexpr int kSparks = 8;
+constexpr int kSparks = 6;
 
+struct Unit {
+    int16_t x;
+    int16_t y;
+};
+
+Unit s_unit[kN];
+int s_sx[kN];
+int s_sy[kN];
+int s_hit[kScreenH][8];
+uint8_t s_hitn[kScreenH];
+bool s_ready = false;
 float s_time = 0;
 
 void Plot(int x, int y, uint16_t color) {
@@ -22,53 +34,111 @@ void Plot(int x, int y, uint16_t color) {
     display_fb()[y * kScreenW + x] = color;
 }
 
-void Line(int x0, int y0, int x1, int y1, uint16_t color) {
-    const int dx = std::abs(x1 - x0);
-    const int sx = x0 < x1 ? 1 : -1;
-    const int dy = -std::abs(y1 - y0);
-    const int sy = y0 < y1 ? 1 : -1;
-    int err = dx + dy;
-    while (true) {
-        Plot(x0, y0, color);
-        Plot(x0 + 1, y0, color);
-        Plot(x0, y0 + 1, color);
-        if (x0 == x1 && y0 == y1) {
-            break;
-        }
-        const int e2 = err * 2;
-        if (e2 >= dy) {
-            err += dy;
-            x0 += sx;
-        }
-        if (e2 <= dx) {
-            err += dx;
-            y0 += sy;
-        }
+void BuildUnit() {
+    if (s_ready) {
+        return;
+    }
+    for (int i = 0; i < kN; ++i) {
+        const float t = i * kTau / kN;
+        const float s = std::sin(t);
+        const float hx = 16.0f * s * s * s;
+        const float hy = 13.0f * std::cos(t) - 5.0f * std::cos(2.0f * t) - 2.0f * std::cos(3.0f * t) - std::cos(4.0f * t);
+        s_unit[i].x = static_cast<int16_t>(std::lround(hx * 256.0f));
+        s_unit[i].y = static_cast<int16_t>(std::lround(hy * 256.0f));
+    }
+    s_ready = true;
+}
+
+void AddHit(int y, int x) {
+    if (static_cast<unsigned>(y) >= kScreenH || s_hitn[y] >= 8) {
+        return;
+    }
+    s_hit[y][s_hitn[y]++] = x;
+}
+
+void Edge(int x0, int y0, int x1, int y1) {
+    if (y0 == y1) {
+        return;
+    }
+    if (y0 > y1) {
+        const int tx = x0;
+        const int ty = y0;
+        x0 = x1;
+        y0 = y1;
+        x1 = tx;
+        y1 = ty;
+    }
+    const int y_start = (y0 + 255) >> 8;
+    const int y_end = (y1 + 255) >> 8;
+    const int dy = y1 - y0;
+    for (int y = y_start; y < y_end; ++y) {
+        const int x = x0 + static_cast<int>((static_cast<int64_t>(x1 - x0) * ((y << 8) - y0)) / dy);
+        AddHit(y, x);
     }
 }
 
-void HeartPoint(float t, float scale, int& x, int& y) {
-    const float s = std::sin(t);
-    const float hx = 16.0f * s * s * s;
-    const float hy = 13.0f * std::cos(t) - 5.0f * std::cos(2.0f * t) - 2.0f * std::cos(3.0f * t) - std::cos(4.0f * t);
-    x = kCx + static_cast<int>(hx * scale);
-    y = kCy - static_cast<int>(hy * scale);
-}
+void Fill(int scale_q8) {
+    for (int i = 0; i < kN; ++i) {
+        s_sx[i] = (kCx << 8) + ((s_unit[i].x * scale_q8) >> 8);
+        s_sy[i] = (kCy << 8) - ((s_unit[i].y * scale_q8) >> 8);
+    }
+    std::memset(s_hitn, 0, sizeof(s_hitn));
+    for (int i = 0; i < kN; ++i) {
+        const int j = i + 1 == kN ? 0 : i + 1;
+        Edge(s_sx[i], s_sy[i], s_sx[j], s_sy[j]);
+    }
 
-void DrawOutline(float scale, uint16_t color) {
-    int prev_x = 0;
-    int prev_y = 0;
-    bool has_prev = false;
-    for (int i = 0; i <= kSteps; ++i) {
-        int x = 0;
-        int y = 0;
-        HeartPoint(i * kTau / kSteps, scale, x, y);
-        if (has_prev) {
-            Line(prev_x, prev_y, x, y, color);
+    const int top = kCy - ((12 * scale_q8) >> 8);
+    const int bot = kCy + ((17 * scale_q8) >> 8);
+    int span = bot - top;
+    if (span < 1) {
+        span = 1;
+    }
+    const int hx = kCx - ((scale_q8 * 1587) >> 16);
+    const int hy = kCy - ((scale_q8 * 1382) >> 16);
+    const int rad = (scale_q8 * 435) >> 16;
+    const int rad2 = rad * rad;
+
+    for (int y = 0; y < kScreenH; ++y) {
+        const int n = s_hitn[y];
+        if (n < 2) {
+            continue;
         }
-        prev_x = x;
-        prev_y = y;
-        has_prev = true;
+        for (int a = 1; a < n; ++a) {
+            const int key = s_hit[y][a];
+            int b = a;
+            while (b > 0 && s_hit[y][b - 1] > key) {
+                s_hit[y][b] = s_hit[y][b - 1];
+                --b;
+            }
+            s_hit[y][b] = key;
+        }
+        int t = (y - top) * 256 / span;
+        if (t < 0) {
+            t = 0;
+        } else if (t > 256) {
+            t = 256;
+        }
+        const int g = (188 * (256 - t) + 42 * t) >> 8;
+        const int bcol = (210 * (256 - t) + 88 * t) >> 8;
+        const uint16_t color = Rgb565(255, static_cast<uint8_t>(g), static_cast<uint8_t>(bcol));
+        const uint16_t shine = Rgb565(255, 236, 240);
+        for (int i = 0; i + 1 < n; i += 2) {
+            int x0 = (s_hit[y][i] + 255) >> 8;
+            int x1 = s_hit[y][i + 1] >> 8;
+            if (x0 < 0) {
+                x0 = 0;
+            }
+            if (x1 >= kScreenW) {
+                x1 = kScreenW - 1;
+            }
+            for (int x = x0; x <= x1; ++x) {
+                const int dx = x - hx;
+                const int dy = y - hy;
+                const bool gloss = dx * dx * 115 / 100 + dy * dy <= rad2;
+                Plot(x, y, gloss ? shine : color);
+            }
+        }
     }
 }
 
@@ -83,6 +153,24 @@ float Beat(float time_sec) {
     return 0.075f * hump(p, 0.14f) + 0.045f * hump(p - 0.18f, 0.12f);
 }
 
+void Spark(int index, int scale_q8) {
+    const float wave = std::sin(s_time * 3.2f + index * 1.3f);
+    if (wave < 0.2f) {
+        return;
+    }
+    const int bri = static_cast<int>(90 + wave * 165);
+    const int at = index * (kN / kSparks);
+    const int out = scale_q8 * 115 / 100;
+    const int x = kCx + ((s_unit[at].x * out) >> 16);
+    const int y = kCy - ((s_unit[at].y * out) >> 16);
+    const uint16_t color = Rgb565(255, static_cast<uint8_t>(bri), static_cast<uint8_t>(200 + bri / 8));
+    Plot(x, y, color);
+    Plot(x - 1, y, color);
+    Plot(x + 1, y, color);
+    Plot(x, y - 1, color);
+    Plot(x, y + 1, color);
+}
+
 }  // namespace
 
 void heart_frame(float dt_sec) {
@@ -91,26 +179,14 @@ void heart_frame(float dt_sec) {
         step = 0.1f;
     }
     s_time += step;
+    BuildUnit();
     const float scale = kBase * (1.0f + Beat(s_time));
+    const int scale_q8 = static_cast<int>(scale * 256.0f + 0.5f);
 
     display_copy_bg(true);
-    DrawOutline(scale, Rgb565(255, 64, 112));
-    DrawOutline(scale * 0.82f, Rgb565(255, 186, 206));
+    Fill(scale_q8);
     for (int i = 0; i < kSparks; ++i) {
-        const float wave = std::sin(s_time * 3.2f + i * 1.3f);
-        if (wave < 0.15f) {
-            continue;
-        }
-        const int bri = static_cast<int>(80 + wave * 175);
-        int x = 0;
-        int y = 0;
-        HeartPoint(i * kTau / kSparks, scale * 0.96f, x, y);
-        const uint16_t color = Rgb565(255, static_cast<uint8_t>(bri), static_cast<uint8_t>(170 + bri / 5));
-        Plot(x, y, color);
-        Plot(x + 1, y, color);
-        Plot(x, y + 1, color);
-        Plot(x - 1, y, color);
-        Plot(x, y - 1, color);
+        Spark(i, scale_q8);
     }
     display_flush_full();
 }
