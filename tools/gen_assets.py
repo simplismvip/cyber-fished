@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+"""生成 240x240 背景、鱼精灵和点阵字，供 ESP32-C3 固件直接映射。"""
+
+import math
+import struct
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "main" / "generated"
+FONT_PATH = "/System/Library/Fonts/STHeiti Light.ttc"
+W = H = 240
+
+# 与 main/assets.hpp 里的 SpriteId 顺序一致
+SPRITES = [
+    "clown",
+    "clown_s",
+    "blue",
+    "blue_s",
+    "yellow",
+    "yellow_s",
+    "tetra",
+    "tetra_s",
+    "shark",
+    "plant_a",
+    "plant_b",
+    "bubble",
+    "pellet",
+]
+
+
+def rgb565(r, g, b):
+    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
+
+
+def mix(c0, c1, t):
+    return tuple(int(a + (b - a) * t) for a, b in zip(c0, c1))
+
+
+def clamp01(v):
+    return 0.0 if v < 0 else 1.0 if v > 1 else v
+
+
+def ell(px, py, cx, cy, rx, ry):
+    if rx <= 0 or ry <= 0:
+        return 99.0
+    dx = (px - cx) / rx
+    dy = (py - cy) / ry
+    return dx * dx + dy * dy
+
+
+def cov_ell(px, py, cx, cy, rx, ry, feather=0.18):
+    d = ell(px, py, cx, cy, rx, ry)
+    if d >= 1:
+        return 0.0
+    edge = 1 - feather
+    if d <= edge:
+        return 1.0
+    return (1 - d) / feather
+
+
+def over(dst_rgb, dst_a, src_rgb, src_a):
+    if src_a <= 0:
+        return dst_rgb, dst_a
+    if src_a >= 1 and dst_a <= 0:
+        return src_rgb, 1.0
+    a = src_a + dst_a * (1 - src_a)
+    if a <= 0:
+        return dst_rgb, 0.0
+    rgb = tuple(
+        (s * src_a + d * dst_a * (1 - src_a)) / a for s, d in zip(src_rgb, dst_rgb)
+    )
+    return rgb, a
+
+
+class Canvas:
+    def __init__(self, w, h):
+        self.w = w
+        self.h = h
+        self.rgb = [(0, 0, 0)] * (w * h)
+        self.a = [0.0] * (w * h)
+
+    def paint(self, fn, scale=2):
+        acc_r = [0.0] * (self.w * self.h)
+        acc_g = [0.0] * (self.w * self.h)
+        acc_b = [0.0] * (self.w * self.h)
+        acc_a = [0.0] * (self.w * self.h)
+        n = scale * scale
+        for sy in range(self.h * scale):
+            for sx in range(self.w * scale):
+                px = (sx + 0.5) / scale
+                py = (sy + 0.5) / scale
+                r, g, b, a = fn(px, py)
+                if a <= 0:
+                    continue
+                i = (sy // scale) * self.w + (sx // scale)
+                acc_r[i] += r * a
+                acc_g[i] += g * a
+                acc_b[i] += b * a
+                acc_a[i] += a
+        for i in range(self.w * self.h):
+            if acc_a[i] <= 0:
+                continue
+            a = acc_a[i] / n
+            self.rgb[i] = (
+                int(acc_r[i] / acc_a[i]),
+                int(acc_g[i] / acc_a[i]),
+                int(acc_b[i] / acc_a[i]),
+            )
+            self.a[i] = a
+
+    def to_bytes(self):
+        rgb = bytearray()
+        alpha = bytearray()
+        for i in range(self.w * self.h):
+            r, g, b = self.rgb[i]
+            v = rgb565(r, g, b)
+            rgb += struct.pack("<H", v)
+            alpha.append(max(0, min(255, int(self.a[i] * 255 + 0.5))))
+        return rgb, alpha
+
+    def paste(self, other, dx, dy, flip=False):
+        for y in range(other.h):
+            yy = dy + y
+            if yy < 0 or yy >= self.h:
+                continue
+            for x in range(other.w):
+                sx = other.w - 1 - x if flip else x
+                xx = dx + x
+                if xx < 0 or xx >= self.w:
+                    continue
+                si = y * other.w + sx
+                di = yy * self.w + xx
+                rgb, a = over(self.rgb[di], self.a[di], other.rgb[si], other.a[si])
+                self.rgb[di] = tuple(int(c) for c in rgb)
+                self.a[di] = a
+
+
+def rim(rgb, a):
+    # 半透明边缘压暗，鱼在蓝水里轮廓更清楚
+    if a <= 0:
+        return rgb, 0
+    if a < 0.85:
+        rgb = mix((12, 30, 48), rgb, 0.35 + 0.65 * a)
+    return rgb, a
+
+
+def fish_clown(px, py, w, h):
+    cx, cy = w * 0.40, h * 0.52
+    body = cov_ell(px, py, cx, cy, w * 0.30, h * 0.34)
+    tail = max(
+        cov_ell(px, py, w * 0.78, h * 0.30, w * 0.16, h * 0.16),
+        cov_ell(px, py, w * 0.78, h * 0.74, w * 0.16, h * 0.16),
+    )
+    # 尾柄
+    ped = cov_ell(px, py, w * 0.66, cy, w * 0.10, h * 0.12)
+    dorsal = cov_ell(px, py, w * 0.42, h * 0.16, w * 0.12, h * 0.16)
+    pec = cov_ell(px, py, w * 0.34, h * 0.70, w * 0.08, h * 0.10)
+    a = max(body, tail, ped, dorsal * 0.95, pec * 0.9)
+    if a <= 0:
+        return (0, 0, 0, 0)
+    orange = (232, 112, 28)
+    # 三条白带
+    band_x = (px - (cx - w * 0.22)) / w
+    stripe = 0
+    for center in (0.22, 0.40, 0.56):
+        d = abs(band_x - center)
+        if d < 0.035:
+            stripe = 1
+        elif d < 0.055:
+            stripe = max(stripe, (0.055 - d) / 0.02)
+    col = mix(orange, (246, 244, 236), stripe)
+    if stripe > 0.6:
+        col = mix(col, (24, 24, 28), 0.15)
+    # 肚子稍亮
+    if py > cy:
+        col = mix(col, (255, 190, 120), 0.18)
+    # 眼睛
+    eye = cov_ell(px, py, w * 0.24, h * 0.42, w * 0.045, h * 0.09)
+    pupil = cov_ell(px, py, w * 0.25, h * 0.42, w * 0.022, h * 0.045)
+    if eye > 0:
+        col = mix(col, (250, 250, 248), eye)
+        a = max(a, eye)
+    if pupil > 0:
+        col = mix(col, (20, 16, 16), pupil)
+    col, a = rim(col, a)
+    return (*col, a)
+
+
+def fish_tang(px, py, w, h, body_col, tail_col):
+    cx, cy = w * 0.42, h * 0.50
+    body = cov_ell(px, py, cx, cy, w * 0.28, h * 0.40)
+    tail = cov_ell(px, py, w * 0.80, cy, w * 0.16, h * 0.30)
+    dorsal = cov_ell(px, py, w * 0.46, h * 0.12, w * 0.16, h * 0.14)
+    anal = cov_ell(px, py, w * 0.48, h * 0.88, w * 0.14, h * 0.12)
+    a = max(body, tail * 0.95, dorsal, anal)
+    if a <= 0:
+        return (0, 0, 0, 0)
+    col = body_col if px < w * 0.68 else tail_col
+    if body > 0 and px >= w * 0.62:
+        col = mix(body_col, tail_col, clamp01((px - w * 0.62) / (w * 0.12)))
+    # 调色盘状黑斑
+    mark = cov_ell(px, py, w * 0.48, h * 0.58, w * 0.08, h * 0.10)
+    if mark > 0 and body > 0:
+        col = mix(col, (16, 18, 22), mark * 0.85)
+    if py > cy and body > 0.8:
+        col = mix(col, (255, 255, 255), 0.08)
+    eye = cov_ell(px, py, w * 0.22, h * 0.42, w * 0.04, h * 0.07)
+    pupil = cov_ell(px, py, w * 0.23, h * 0.42, w * 0.018, h * 0.035)
+    if eye > 0:
+        col = mix(col, (250, 250, 250), eye)
+        a = max(a, eye)
+    if pupil > 0:
+        col = mix(col, (16, 16, 16), pupil)
+    col, a = rim(col, a)
+    return (*col, a)
+
+
+def fish_tetra(px, py, w, h):
+    cx, cy = w * 0.42, h * 0.52
+    body = cov_ell(px, py, cx, cy, w * 0.32, h * 0.28)
+    tail = cov_ell(px, py, w * 0.82, cy, w * 0.14, h * 0.22)
+    a = max(body, tail)
+    if a <= 0:
+        return (0, 0, 0, 0)
+    top = (36, 150, 196)
+    belly = (214, 224, 214)
+    t = clamp01((py - (cy - h * 0.20)) / (h * 0.40))
+    col = mix(top, belly, t)
+    # 红条
+    stripe = math.exp(-((py - cy) ** 2) / (h * 0.035) ** 2)
+    if px < w * 0.72:
+        col = mix(col, (196, 42, 58), stripe * 0.92)
+    eye = cov_ell(px, py, w * 0.20, h * 0.42, w * 0.035, h * 0.09)
+    pupil = cov_ell(px, py, w * 0.21, h * 0.42, w * 0.016, h * 0.04)
+    if eye > 0:
+        col = mix(col, (250, 250, 250), eye)
+        a = max(a, eye)
+    if pupil > 0:
+        col = mix(col, (16, 16, 16), pupil)
+    col, a = rim(col, a)
+    return (*col, a)
+
+
+def fish_shark(px, py, w, h):
+    cy = h * 0.56
+    body = cov_ell(px, py, w * 0.42, cy, w * 0.34, h * 0.22)
+    snout = cov_ell(px, py, w * 0.16, cy, w * 0.14, h * 0.12)
+    tail = max(
+        cov_ell(px, py, w * 0.86, h * 0.28, w * 0.12, h * 0.18),
+        cov_ell(px, py, w * 0.86, h * 0.78, w * 0.11, h * 0.16),
+    )
+    dorsal = cov_ell(px, py, w * 0.48, h * 0.16, w * 0.08, h * 0.22)
+    pec = cov_ell(px, py, w * 0.40, h * 0.78, w * 0.10, h * 0.10)
+    a = max(body, snout, tail, dorsal, pec * 0.85)
+    if a <= 0:
+        return (0, 0, 0, 0)
+    dorsal_col = (132, 142, 150)
+    belly = (206, 210, 208)
+    t = clamp01((py - h * 0.28) / (h * 0.45))
+    col = mix(dorsal_col, belly, t)
+    # 鳃线
+    for gx in (0.30, 0.36, 0.42):
+        if abs(px - w * gx) < 0.8 and h * 0.40 < py < h * 0.70 and body > 0.5:
+            col = mix(col, (70, 78, 86), 0.7)
+    eye = cov_ell(px, py, w * 0.18, h * 0.42, w * 0.028, h * 0.07)
+    pupil = cov_ell(px, py, w * 0.185, h * 0.42, w * 0.012, h * 0.03)
+    if eye > 0:
+        col = mix(col, (240, 240, 236), eye)
+        a = max(a, eye)
+    if pupil > 0:
+        col = mix(col, (20, 20, 20), pupil)
+    col, a = rim(col, a)
+    return (*col, a)
+
+
+def plant_a(px, py, w, h):
+    a = 0
+    col = (28, 130, 78)
+    for i, (ox, lean) in enumerate(((-6, 0.15), (0, -0.05), (6, 0.22), (-2, 0.02))):
+        cx = w * 0.5 + ox + (h - py) * lean
+        blade = cov_ell(px, py, cx, h * 0.62, w * 0.10, h * 0.48, feather=0.28)
+        if blade > a:
+            a = blade
+            col = (36 + i * 8, 120 + i * 12, 70 + i * 6)
+    if a <= 0:
+        return (0, 0, 0, 0)
+    return (*col, a * 0.92)
+
+
+def plant_b(px, py, w, h):
+    a = 0
+    col = (20, 110, 72)
+    leaves = [
+        (w * 0.50, h * 0.55, w * 0.22, h * 0.28),
+        (w * 0.30, h * 0.62, w * 0.16, h * 0.18),
+        (w * 0.70, h * 0.60, w * 0.16, h * 0.20),
+        (w * 0.48, h * 0.78, w * 0.10, h * 0.22),
+    ]
+    greens = [(24, 140, 78), (40, 160, 90), (18, 100, 64), (52, 150, 80)]
+    for (cx, cy, rx, ry), g in zip(leaves, greens):
+        c = cov_ell(px, py, cx, cy, rx, ry, feather=0.22)
+        if c > a:
+            a = c
+            col = g
+    if a <= 0:
+        return (0, 0, 0, 0)
+    return (*col, a)
+
+
+def bubble_fn(px, py, w, h):
+    cx = cy = w * 0.5
+    d = ell(px, py, cx, cy, w * 0.42, h * 0.42)
+    if d >= 1:
+        return (0, 0, 0, 0)
+    ring = abs(math.sqrt(d) - 0.72)
+    a = clamp01(1 - ring / 0.22) * 0.85
+    hi = cov_ell(px, py, w * 0.38, h * 0.36, w * 0.10, h * 0.08)
+    col = mix((210, 236, 244), (255, 255, 255), hi)
+    a = max(a, hi * 0.55)
+    return (*col, a)
+
+
+def pellet_fn(px, py, w, h):
+    a = cov_ell(px, py, w * 0.5, h * 0.52, w * 0.42, h * 0.40, feather=0.25)
+    if a <= 0:
+        return (0, 0, 0, 0)
+    col = (176, 120, 48)
+    hi = cov_ell(px, py, w * 0.38, h * 0.36, w * 0.12, h * 0.10)
+    col = mix(col, (220, 180, 90), hi * 0.8)
+    return (*col, a)
+
+
+def make_sprite(kind, w, h):
+    c = Canvas(w, h)
+    painters = {
+        "clown": lambda p, q: fish_clown(p, q, w, h),
+        "blue": lambda p, q: fish_tang(p, q, w, h, (28, 104, 214), (244, 196, 32)),
+        "yellow": lambda p, q: fish_tang(p, q, w, h, (244, 196, 28), (255, 214, 70)),
+        "tetra": lambda p, q: fish_tetra(p, q, w, h),
+        "shark": lambda p, q: fish_shark(p, q, w, h),
+        "plant_a": lambda p, q: plant_a(p, q, w, h),
+        "plant_b": lambda p, q: plant_b(p, q, w, h),
+        "bubble": lambda p, q: bubble_fn(p, q, w, h),
+        "pellet": lambda p, q: pellet_fn(p, q, w, h),
+    }
+    c.paint(painters[kind], scale=2 if kind != "pellet" else 3)
+    return c
+
+
+def half(src):
+    w = max(2, src.w // 2)
+    h = max(2, src.h // 2)
+    dst = Canvas(w, h)
+    for y in range(h):
+        for x in range(w):
+            acc = [0, 0, 0, 0.0]
+            for oy in (0, 1):
+                for ox in (0, 1):
+                    sx = min(src.w - 1, x * 2 + ox)
+                    sy = min(src.h - 1, y * 2 + oy)
+                    i = sy * src.w + sx
+                    a = src.a[i]
+                    acc[0] += src.rgb[i][0] * a
+                    acc[1] += src.rgb[i][1] * a
+                    acc[2] += src.rgb[i][2] * a
+                    acc[3] += a
+            i = y * w + x
+            if acc[3] <= 0:
+                continue
+            dst.rgb[i] = tuple(int(acc[k] / acc[3]) for k in range(3))
+            dst.a[i] = acc[3] / 4
+    return dst
+
+
+def hash2(x, y):
+    n = (x * 374761393 + y * 668265263) & 0xFFFFFFFF
+    n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+    return (n & 255) / 255.0
+
+
+def make_background(dim=False):
+    # 棱镜里黑色等于空。鱼缸只留发光的点，时间页是纯黑。
+    img = [(0, 0, 0)] * (W * H)
+    if not dim:
+        for y in range(H):
+            for x in range(W):
+                n = hash2(x, y)
+                if n > 0.993:
+                    img[y * W + x] = (230, 245, 255)
+    raw = bytearray()
+    for r, g, b in img:
+        raw += struct.pack("<H", rgb565(r, g, b))
+    return raw, img
+
+
+def pack_sprites(canvases):
+    header = bytearray()
+    blobs = bytearray()
+    count = len(canvases)
+    entries = bytearray()
+    # 先占位，写完再回填偏移
+    data_start = 8 + count * 16
+    cursor = data_start
+    chunks = []
+    for i, c in enumerate(canvases):
+        rgb, alpha = c.to_bytes()
+        if cursor % 2:
+            cursor += 1
+        rgb_off = cursor
+        cursor += len(rgb)
+        a_off = cursor
+        cursor += len(alpha)
+        entries += struct.pack("<HHHHII", i, c.w, c.h, 0, rgb_off, a_off)
+        chunks.append((rgb_off, rgb, a_off, alpha))
+    blob = bytearray(cursor)
+    blob[0:4] = b"FSP1"
+    blob[4:8] = struct.pack("<HH", count, 0)
+    blob[8 : 8 + len(entries)] = entries
+    for rgb_off, rgb, a_off, alpha in chunks:
+        blob[rgb_off : rgb_off + len(rgb)] = rgb
+        blob[a_off : a_off + len(alpha)] = alpha
+    return blob
+
+
+def render_font():
+    groups = [
+        (0, 22, "时间温度湿度未联网长按切换场景对时中 BOOT"),
+        (1, 32, "0123456789:.-°C%"),
+        (2, 64, "0123456789:"),
+    ]
+    glyphs = []
+    for size_id, px, chars in groups:
+        font = ImageFont.truetype(FONT_PATH, px, index=0)
+        ascent, descent = font.getmetrics()
+        canvas_h = ascent + descent
+        seen = set()
+        for ch in chars:
+            if ch == " " or ch in seen:
+                continue
+            seen.add(ch)
+            img = Image.new("L", (px * 3, canvas_h), 0)
+            draw = ImageDraw.Draw(img)
+            draw.text((2, ascent), ch, font=font, fill=255, anchor="ls")
+            bbox = img.getbbox()
+            if not bbox:
+                continue
+            # 只裁左右，上下留在同一条基线上，横线和度数才不会跑到字顶。
+            crop = img.crop((bbox[0], 0, bbox[2], canvas_h))
+            w, h = crop.size
+            bits = bytearray()
+            stride = (w + 7) // 8
+            pxdata = crop.tobytes()
+            for y in range(h):
+                row = bytearray(stride)
+                for x in range(w):
+                    if pxdata[y * w + x] > 96:
+                        row[x >> 3] |= 0x80 >> (x & 7)
+                bits += row
+            glyphs.append((ord(ch), size_id, w, h, w + 2, bits))
+    count = len(glyphs)
+    data_start = 8 + count * 12
+    cursor = data_start
+    entries = bytearray()
+    bits_all = bytearray()
+    for cp, size_id, w, h, advance, bits in glyphs:
+        entries += struct.pack("<HBBBBHI", cp, size_id, w, h, advance, len(bits), cursor)
+        bits_all += bits
+        cursor += len(bits)
+    blob = bytearray()
+    blob += b"FNT1"
+    blob += struct.pack("<HH", count, 0)
+    blob += entries
+    blob += bits_all
+    return blob
+
+
+def preview(bg_img, sprites):
+    canvas = Canvas(W, H)
+    canvas.rgb = list(bg_img)
+    canvas.a = [1.0] * (W * H)
+    by_name = dict(zip(SPRITES, sprites))
+    plants = [(12, 158, "plant_a"), (168, 188, "plant_b"), (70, 176, "plant_a"), (200, 150, "plant_b")]
+    for x, y, name in plants:
+        sp = by_name[name]
+        canvas.paste(sp, x, y)
+    samples = [
+        (30, 48, "tetra_s", False),
+        (150, 40, "clown_s", True),
+        (90, 78, "blue_s", False),
+        (40, 120, "yellow", False),
+        (150, 130, "clown", True),
+        (70, 150, "tetra", False),
+        (20, 96, "shark", False),
+    ]
+    for x, y, name, flip in samples:
+        canvas.paste(by_name[name], x, y, flip=flip)
+    im = Image.new("RGB", (W, H))
+    im.putdata(tuple(tuple(int(c) for c in p) for p in canvas.rgb))
+    path = Path("/tmp/tank_preview.png")
+    im.save(path)
+    print("preview", path)
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    sizes = {
+        "clown": (76, 36),
+        "blue": (68, 46),
+        "yellow": (66, 44),
+        "tetra": (80, 28),
+        "shark": (112, 42),
+        "plant_a": (36, 82),
+        "plant_b": (48, 52),
+        "bubble": (16, 16),
+        "pellet": (8, 8),
+    }
+    made = {}
+    for name, (w, h) in sizes.items():
+        made[name] = make_sprite(name, w, h)
+        print(f"sprite {name} {w}x{h}")
+    for name in ("clown", "blue", "yellow", "tetra"):
+        made[name + "_s"] = half(made[name])
+        print(f"sprite {name}_s {made[name + '_s'].w}x{made[name + '_s'].h}")
+
+    ordered = [made[n] for n in SPRITES]
+    (OUT / "sprites.bin").write_bytes(pack_sprites(ordered))
+    bg, bg_img = make_background(False)
+    dim, _ = make_background(True)
+    (OUT / "bg.rgb565").write_bytes(bg)
+    (OUT / "bg_dim.rgb565").write_bytes(dim)
+    (OUT / "font.bin").write_bytes(render_font())
+    preview(bg_img, ordered)
+    print("wrote", OUT)
+
+
+if __name__ == "__main__":
+    main()

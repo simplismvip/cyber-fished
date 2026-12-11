@@ -1,0 +1,104 @@
+#include "aht20.hpp"
+#include "assets.hpp"
+#include "blit.hpp"
+#include "button.hpp"
+#include "display.hpp"
+#include "info_scene.hpp"
+#include "tank.hpp"
+#include "wifi_time.hpp"
+
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <nvs.h>
+#include <nvs_flash.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+namespace {
+
+constexpr const char* kTag = "app";
+
+uint8_t LoadScene() {
+    nvs_handle_t handle = 0;
+    uint8_t scene = 0;
+    if (nvs_open("fish", NVS_READONLY, &handle) == ESP_OK) {
+        nvs_get_u8(handle, "scene", &scene);
+        nvs_close(handle);
+    }
+    return scene > 1 ? 0 : scene;
+}
+
+void SaveScene(uint8_t scene) {
+    nvs_handle_t handle = 0;
+    if (nvs_open("fish", NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    nvs_set_u8(handle, "scene", scene);
+    nvs_commit(handle);
+    nvs_close(handle);
+}
+
+}  // namespace
+
+extern "C" void app_main(void) {
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "nvs: %s", esp_err_to_name(err));
+    }
+
+    if (!display_init()) {
+        ESP_LOGE(kTag, "屏幕初始化失败");
+        return;
+    }
+    blit_init();
+    assets_init();
+    aht20_init();
+    button_init();
+    tank_init();
+
+    uint8_t scene = LoadScene();
+    bool entered = true;
+    // 帧缓冲先分配，再开 Wi-Fi，避免堆被协议栈切碎。
+    wifi_start();
+
+    int64_t last = esp_timer_get_time();
+    while (true) {
+        const int64_t frame_start = esp_timer_get_time();
+        float dt = static_cast<float>(frame_start - last) / 1000000.0f;
+        last = frame_start;
+        if (dt < 0) {
+            dt = 0;
+        }
+
+        aht20_poll();
+        const ButtonEvent ev = button_poll();
+        if (ev == ButtonEvent::Long) {
+            scene = static_cast<uint8_t>(1 - scene);
+            SaveScene(scene);
+            entered = true;
+            ESP_LOGI(kTag, "scene %s", scene == 0 ? "tank" : "info");
+        }
+
+        if (scene == 0) {
+            if (ev == ButtonEvent::Short) {
+                tank_feed();
+            }
+            tank_frame(dt, entered);
+        } else {
+            info_frame(entered);
+        }
+        entered = false;
+
+        const int spent_ms = static_cast<int>((esp_timer_get_time() - frame_start) / 1000);
+        int remain = 50 - spent_ms;
+        if (remain < 1) {
+            remain = 1;
+        }
+        vTaskDelay(pdMS_TO_TICKS(remain));
+    }
+}

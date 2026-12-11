@@ -1,0 +1,29 @@
+idf_component_register(
+    SRCS
+        "main.cpp"
+        "display.cpp"
+        "assets.cpp"
+        "blit.cpp"
+        "aht20.cpp"
+        "wifi_time.cpp"
+        "button.cpp"
+        "tank.cpp"
+        "info_scene.cpp"
+    INCLUDE_DIRS "."
+    EMBED_FILES
+        "generated/bg.rgb565"
+        "generated/bg_dim.rgb565"
+        "generated/sprites.bin"
+        "generated/font.bin"
+    REQUIRES
+        esp_lcd
+        esp_driver_spi
+        esp_driver_gpio
+        esp_driver_i2c
+        esp_timer
+        nvs_flash
+        esp_wifi
+        esp_netif
+        esp_event
+        lwip
+)

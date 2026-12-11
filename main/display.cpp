@@ -1,0 +1,235 @@
+#include "display.hpp"
+
+#include "board_config.h"
+
+#include <esp_heap_caps.h>
+#include <esp_lcd_panel_dev.h>
+#include <esp_lcd_panel_io.h>
+#include <esp_lcd_panel_ops.h>
+#include <esp_lcd_panel_st7789.h>
+#include <esp_log.h>
+
+#include <driver/spi_master.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+
+#include <cstring>
+
+namespace {
+
+constexpr const char* kTag = "lcd";
+
+extern const uint8_t kBgStart[] asm("_binary_bg_rgb565_start");
+extern const uint8_t kBgEnd[] asm("_binary_bg_rgb565_end");
+extern const uint8_t kBgDimStart[] asm("_binary_bg_dim_rgb565_start");
+extern const uint8_t kBgDimEnd[] asm("_binary_bg_dim_rgb565_end");
+
+uint16_t* s_fb = nullptr;
+SemaphoreHandle_t s_flush_done = nullptr;
+esp_lcd_panel_handle_t s_panel = nullptr;
+int s_dirty_y0 = kScreenH;
+int s_dirty_y1 = 0;
+
+bool IRAM_ATTR OnFlushDone(esp_lcd_panel_io_handle_t, esp_lcd_panel_io_event_data_t*, void* ctx) {
+    BaseType_t wake = pdFALSE;
+    xSemaphoreGiveFromISR(static_cast<SemaphoreHandle_t>(ctx), &wake);
+    return wake == pdTRUE;
+}
+
+void WaitFlush() {
+    if (xSemaphoreTake(s_flush_done, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        ESP_LOGE(kTag, "flush timeout");
+    }
+}
+
+void FlushSpan(int y0, int y1) {
+    if (y0 < 0) {
+        y0 = 0;
+    }
+    if (y1 > kScreenH) {
+        y1 = kScreenH;
+    }
+    if (y0 >= y1 || s_panel == nullptr) {
+        return;
+    }
+#if BOARD_LCD_LITTLE_ENDIAN
+    esp_lcd_panel_draw_bitmap(s_panel, 0, y0, kScreenW, y1, s_fb + y0 * kScreenW);
+    WaitFlush();
+#else
+    static uint16_t* swap = nullptr;
+    constexpr int kRows = 16;
+    if (swap == nullptr) {
+        swap = static_cast<uint16_t*>(heap_caps_aligned_alloc(
+            4, kRows * kScreenW * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+    }
+    if (swap == nullptr) {
+        ESP_LOGE(kTag, "swap buffer alloc failed");
+        return;
+    }
+    for (int y = y0; y < y1; y += kRows) {
+        const int n = (y + kRows > y1) ? (y1 - y) : kRows;
+        const uint16_t* src = s_fb + y * kScreenW;
+        const int count = n * kScreenW;
+        for (int i = 0; i < count; ++i) {
+            const uint16_t c = src[i];
+            swap[i] = static_cast<uint16_t>((c >> 8) | (c << 8));
+        }
+        esp_lcd_panel_draw_bitmap(s_panel, 0, y, kScreenW, y + n, swap);
+        WaitFlush();
+    }
+#endif
+}
+
+}  // namespace
+
+bool display_init() {
+    const size_t fb_bytes = kScreenW * kScreenH * sizeof(uint16_t);
+    ESP_LOGI(kTag, "free internal before fb: %u",
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+    s_fb = static_cast<uint16_t*>(
+        heap_caps_aligned_alloc(4, fb_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+    if (s_fb == nullptr) {
+        ESP_LOGE(kTag, "framebuffer alloc failed (%u bytes)", static_cast<unsigned>(fb_bytes));
+        return false;
+    }
+    ESP_LOGI(kTag, "fb %u bytes, free internal now %u", static_cast<unsigned>(fb_bytes),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+
+    if ((size_t)(kBgEnd - kBgStart) != fb_bytes || (size_t)(kBgDimEnd - kBgDimStart) != fb_bytes) {
+        ESP_LOGE(kTag, "background size mismatch");
+        return false;
+    }
+
+    s_flush_done = xSemaphoreCreateBinary();
+    if (s_flush_done == nullptr) {
+        return false;
+    }
+
+    spi_bus_config_t bus = {};
+    bus.mosi_io_num = BOARD_LCD_MOSI;
+    bus.miso_io_num = -1;
+    bus.sclk_io_num = BOARD_LCD_SCK;
+    bus.quadwp_io_num = -1;
+    bus.quadhd_io_num = -1;
+    bus.max_transfer_sz = static_cast<int>(fb_bytes);
+    esp_err_t err = spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "spi init: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    esp_lcd_panel_io_handle_t io = nullptr;
+    esp_lcd_panel_io_spi_config_t io_cfg = {};
+    io_cfg.cs_gpio_num = BOARD_LCD_CS;
+    io_cfg.dc_gpio_num = BOARD_LCD_DC;
+    io_cfg.spi_mode = 0;
+    io_cfg.pclk_hz = BOARD_LCD_PCLK_HZ;
+    io_cfg.trans_queue_depth = 2;
+    io_cfg.on_color_trans_done = OnFlushDone;
+    io_cfg.user_ctx = s_flush_done;
+    io_cfg.lcd_cmd_bits = 8;
+    io_cfg.lcd_param_bits = 8;
+    err = esp_lcd_new_panel_io_spi(SPI2_HOST, &io_cfg, &io);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "panel io: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    esp_lcd_panel_dev_config_t panel_cfg = {};
+    panel_cfg.reset_gpio_num = BOARD_LCD_RST;
+    panel_cfg.rgb_ele_order = BOARD_LCD_BGR ? LCD_RGB_ELEMENT_ORDER_BGR : LCD_RGB_ELEMENT_ORDER_RGB;
+    panel_cfg.data_endian =
+        BOARD_LCD_LITTLE_ENDIAN ? LCD_RGB_DATA_ENDIAN_LITTLE : LCD_RGB_DATA_ENDIAN_BIG;
+    panel_cfg.bits_per_pixel = 16;
+
+    err = esp_lcd_new_panel_st7789(io, &panel_cfg, &s_panel);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "st7789: %s", esp_err_to_name(err));
+        return false;
+    }
+    esp_lcd_panel_reset(s_panel);
+    esp_lcd_panel_init(s_panel);
+    esp_lcd_panel_invert_color(s_panel, BOARD_LCD_INVERT);
+    esp_lcd_panel_mirror(s_panel, BOARD_LCD_MIRROR_X, BOARD_LCD_MIRROR_Y);
+    esp_lcd_panel_set_gap(s_panel, BOARD_LCD_X_GAP, BOARD_LCD_Y_GAP);
+    esp_lcd_panel_disp_on_off(s_panel, true);
+
+    display_copy_bg(false);
+    display_flush_full();
+    ESP_LOGI(kTag, "ST7789 %dx%d ready", kScreenW, kScreenH);
+    return true;
+}
+
+uint16_t* display_fb() { return s_fb; }
+
+void display_copy_bg(bool dim) {
+    const uint8_t* src = dim ? kBgDimStart : kBgStart;
+    std::memcpy(s_fb, src, kScreenW * kScreenH * sizeof(uint16_t));
+}
+
+void display_restore(int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (x < 0) {
+        w += x;
+        x = 0;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (x + w > kScreenW) {
+        w = kScreenW - x;
+    }
+    if (y + h > kScreenH) {
+        h = kScreenH - y;
+    }
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    const uint16_t* bg = reinterpret_cast<const uint16_t*>(kBgStart);
+    for (int row = 0; row < h; ++row) {
+        std::memcpy(s_fb + (y + row) * kScreenW + x, bg + (y + row) * kScreenW + x,
+                    static_cast<size_t>(w) * sizeof(uint16_t));
+    }
+    display_dirty_add(y, h);
+}
+
+void display_dirty_reset() {
+    s_dirty_y0 = kScreenH;
+    s_dirty_y1 = 0;
+}
+
+void display_dirty_add(int y, int h) {
+    if (h <= 0) {
+        return;
+    }
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (y >= kScreenH) {
+        return;
+    }
+    if (y + h > kScreenH) {
+        h = kScreenH - y;
+    }
+    if (y < s_dirty_y0) {
+        s_dirty_y0 = y;
+    }
+    if (y + h > s_dirty_y1) {
+        s_dirty_y1 = y + h;
+    }
+}
+
+void display_flush_dirty() {
+    if (s_dirty_y0 >= s_dirty_y1) {
+        return;
+    }
+    FlushSpan(s_dirty_y0, s_dirty_y1);
+    display_dirty_reset();
+}
+
+void display_flush_full() { FlushSpan(0, kScreenH); }

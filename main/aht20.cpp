@@ -1,0 +1,113 @@
+#include "aht20.hpp"
+
+#include "board_config.h"
+
+#include <esp_log.h>
+#include <esp_timer.h>
+
+#include <driver/i2c_master.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+namespace {
+
+constexpr const char* kTag = "aht20";
+constexpr uint8_t kAddr = 0x38;
+
+i2c_master_dev_handle_t s_dev = nullptr;
+bool s_ok = false;
+bool s_waiting = false;
+int64_t s_ready_at = 0;
+int64_t s_next_measure = 0;
+float s_temp = 0;
+float s_rh = 0;
+
+bool WriteCmd(const uint8_t* data, size_t n) {
+    if (s_dev == nullptr) {
+        return false;
+    }
+    return i2c_master_transmit(s_dev, data, n, 50) == ESP_OK;
+}
+
+}  // namespace
+
+void aht20_init() {
+    i2c_master_bus_config_t bus = {};
+    bus.i2c_port = I2C_NUM_0;
+    bus.sda_io_num = static_cast<gpio_num_t>(BOARD_I2C_SDA);
+    bus.scl_io_num = static_cast<gpio_num_t>(BOARD_I2C_SCL);
+    bus.clk_source = I2C_CLK_SRC_DEFAULT;
+    bus.glitch_ignore_cnt = 7;
+    bus.flags.enable_internal_pullup = 1;
+
+    i2c_master_bus_handle_t bus_handle = nullptr;
+    esp_err_t err = i2c_new_master_bus(&bus, &bus_handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "i2c bus: %s", esp_err_to_name(err));
+        return;
+    }
+
+    i2c_device_config_t dev = {};
+    dev.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    dev.device_address = kAddr;
+    dev.scl_speed_hz = BOARD_I2C_HZ;
+    err = i2c_master_bus_add_device(bus_handle, &dev, &s_dev);
+    if (err != ESP_OK) {
+        ESP_LOGW(kTag, "aht20 add: %s", esp_err_to_name(err));
+        return;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(40));
+    const uint8_t init_cmd[] = {0xBE, 0x08, 0x00};
+    if (!WriteCmd(init_cmd, sizeof(init_cmd))) {
+        ESP_LOGW(kTag, "AHT20 没有应答，温湿度会显示 --");
+        s_dev = nullptr;
+        return;
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
+    ESP_LOGI(kTag, "AHT20 on SDA %d SCL %d", BOARD_I2C_SDA, BOARD_I2C_SCL);
+    s_next_measure = esp_timer_get_time();
+}
+
+void aht20_poll() {
+    if (s_dev == nullptr) {
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    if (!s_waiting) {
+        if (now < s_next_measure) {
+            return;
+        }
+        const uint8_t cmd[] = {0xAC, 0x33, 0x00};
+        if (!WriteCmd(cmd, sizeof(cmd))) {
+            s_next_measure = now + 1000000;
+            return;
+        }
+        s_waiting = true;
+        s_ready_at = now + 80000;
+        return;
+    }
+    if (now < s_ready_at) {
+        return;
+    }
+    uint8_t data[6] = {};
+    if (i2c_master_receive(s_dev, data, sizeof(data), 50) != ESP_OK || (data[0] & 0x80) != 0) {
+        s_waiting = false;
+        s_next_measure = now + 500000;
+        return;
+    }
+    const uint32_t raw_h = (static_cast<uint32_t>(data[1]) << 12) | (static_cast<uint32_t>(data[2]) << 4) |
+                           (data[3] >> 4);
+    const uint32_t raw_t = ((static_cast<uint32_t>(data[3]) & 0x0F) << 16) |
+                           (static_cast<uint32_t>(data[4]) << 8) | data[5];
+    s_rh = static_cast<float>(raw_h) * 100.0f / 1048576.0f;
+    s_temp = static_cast<float>(raw_t) * 200.0f / 1048576.0f - 50.0f;
+    s_ok = true;
+    s_waiting = false;
+    s_next_measure = now + 1000000;
+}
+
+bool aht20_ready() { return s_ok; }
+float aht20_temp_c() { return s_temp; }
+float aht20_humidity() { return s_rh; }
