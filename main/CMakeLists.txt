@@ -9,6 +9,9 @@ idf_component_register(
         "button.cpp"
         "tank.cpp"
         "info_scene.cpp"
+        "tree_scene.cpp"
+        "bars_scene.cpp"
+        "flame_scene.cpp"
     INCLUDE_DIRS "."
     EMBED_FILES
         "generated/bg.rgb565"

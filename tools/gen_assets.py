@@ -482,7 +482,7 @@ def pack_sprites(canvases):
 
 def render_font():
     groups = [
-        (0, 22, "时间温度湿度未联网长按切换场景对时中 BOOT"),
+        (0, 22, "时间温度湿度未联网短按切换场景对时中 BOOT"),
         (1, 32, "0123456789:.-°C%"),
         (2, 64, "0123456789:"),
     ]
@@ -559,6 +559,98 @@ def preview(bg_img, sprites):
     print("preview", path)
 
 
+def make_tree():
+    """和 preview/tree.png 同一棵静态树，灯和雪由固件每帧再画。"""
+    rgb = [(0, 0, 0)] * (W * H)
+    alpha = [0.0] * (W * H)
+
+    def over(x, y, col, a):
+        if a <= 0 or x < 0 or y < 0 or x >= W or y >= H:
+            return
+        i = y * W + x
+        dr, dg, db = rgb[i]
+        da = alpha[i]
+        out_a = a + da * (1 - a)
+        if out_a <= 0:
+            return
+        rgb[i] = tuple(int((c * a + d * da * (1 - a)) / out_a) for c, d in zip(col, (dr, dg, db)))
+        alpha[i] = out_a
+
+    def stamp_ell(cx, cy, rx, ry, col, a=1.0, feather=0.28):
+        x0, x1 = int(cx - rx - 2), int(cx + rx + 3)
+        y0, y1 = int(cy - ry - 2), int(cy + ry + 3)
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                cover = cov_ell(x + 0.5, y + 0.5, cx, cy, rx, ry, feather) * a
+                if cover > 0.04:
+                    over(x, y, col, cover)
+
+    def tier(apex_x, apex_y, half_w, tier_h, lean=0.0):
+        for y in range(int(apex_y), int(apex_y + tier_h + 2)):
+            t = (y + 0.5 - apex_y) / tier_h
+            if t < 0 or t > 1.05:
+                continue
+            half = half_w * max(t, 0.04)
+            cx = apex_x + lean * (y - apex_y)
+            for x in range(int(cx - half - 2), int(cx + half + 3)):
+                dx = abs(x + 0.5 - cx)
+                if dx > half + 1.2:
+                    continue
+                edge = clamp01(1 - dx / half)
+                tip = clamp01((edge - 0.55) * 2.2)
+                n = hash2(x * 2, y * 2)
+                col = mix((16, 92, 54), (58, 168, 96), 0.35 + 0.4 * n)
+                col = mix(col, (132, 214, 146), tip * 0.85)
+                if n > 0.82 and edge > 0.45:
+                    col = mix(col, (186, 230, 176), 0.45)
+                over(x, y, col, clamp01(edge * 2.4) * (0.92 if t < 0.08 else 1.0))
+
+    def bauble(cx, cy, r, col, hi):
+        stamp_ell(cx, cy, r, r * 1.08, col, 1.0, 0.22)
+        stamp_ell(cx - r * 0.28, cy - r * 0.32, r * 0.38, r * 0.28, hi, 0.9, 0.35)
+        stamp_ell(cx, cy - r * 1.05, r * 0.28, r * 0.22, (210, 186, 120), 0.85, 0.3)
+
+    tier(120, 40, 22, 40, 0.02)
+    tier(120, 68, 36, 48, -0.01)
+    tier(121, 104, 50, 54, 0.015)
+    tier(120, 144, 64, 52, -0.01)
+    stamp_ell(120, 198, 6, 16, (92, 58, 36), 1.0, 0.35)
+    stamp_ell(120, 196, 3.2, 12, (128, 84, 52), 0.7, 0.4)
+    stamp_ell(120, 30, 7.2, 7.2, (255, 196, 72), 1.0, 0.45)
+    stamp_ell(120, 30, 11, 2.2, (255, 220, 120), 0.95, 0.4)
+    stamp_ell(120, 30, 2.2, 11, (255, 220, 120), 0.95, 0.4)
+    stamp_ell(120, 30, 3.2, 3.2, (255, 248, 220), 1.0, 0.3)
+    bauble(104, 86, 5.2, (214, 64, 78), (255, 210, 206))
+    bauble(138, 112, 4.6, (232, 186, 64), (255, 244, 200))
+    bauble(96, 138, 5.4, (90, 206, 214), (220, 250, 252))
+    bauble(146, 162, 5.0, (78, 122, 214), (206, 224, 255))
+    bauble(112, 176, 4.4, (214, 120, 168), (255, 220, 236))
+    bauble(132, 148, 3.8, (236, 112, 64), (255, 220, 180))
+
+    minx, miny, maxx, maxy = W, H, 0, 0
+    for y in range(H):
+        row = y * W
+        for x in range(W):
+            if alpha[row + x] > 0.03:
+                minx = min(minx, x)
+                miny = min(miny, y)
+                maxx = max(maxx, x)
+                maxy = max(maxy, y)
+    pad = 2
+    ox = max(0, minx - pad)
+    oy = max(0, miny - pad)
+    x1 = min(W, maxx + 1 + pad)
+    y1 = min(H, maxy + 1 + pad)
+    canvas = Canvas(x1 - ox, y1 - oy)
+    for y in range(canvas.h):
+        for x in range(canvas.w):
+            src = (y + oy) * W + (x + ox)
+            canvas.rgb[y * canvas.w + x] = rgb[src]
+            canvas.a[y * canvas.w + x] = alpha[src]
+    print(f"sprite tree {canvas.w}x{canvas.h} at {ox},{oy}")
+    return canvas
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     sizes = {
@@ -582,6 +674,7 @@ def main():
 
     ordered = [made[n] for n in SPRITES]
     ordered.extend(make_jelly_frames())
+    ordered.append(make_tree())
     (OUT / "sprites.bin").write_bytes(pack_sprites(ordered))
     bg, bg_img = make_background(False)
     dim, _ = make_background(True)

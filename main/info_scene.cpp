@@ -68,6 +68,6 @@ void info_frame(bool force) {
     font_draw(96, 140, temp, 1, white);
     font_draw(16, 184, "湿度", 0, label);
     font_draw(96, 176, humid, 1, white);
-    Center(214, "长按 BOOT 切换", 0, label);
+    Center(214, "短按 BOOT 切换", 0, label);
     display_flush_full();
 }
