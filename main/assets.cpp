@@ -68,7 +68,7 @@ const Glyph* FindGlyph(uint32_t cp, int size) {
     return nullptr;
 }
 
-int AdvanceOf(int size) { return size == 2 ? 16 : 8; }
+int AdvanceOf(int size) { return size == 2 ? 16 : (size == 3 ? 12 : 8); }
 
 }  // namespace
 
@@ -195,5 +195,90 @@ void font_draw(int x, int y, const char* utf8, int size, uint16_t color) {
     }
     if (max_y > min_y) {
         display_dirty_add(min_y, max_y - min_y);
+    }
+}
+
+void font_draw_pop(const char* utf8, int size, int cx, int cy, uint16_t color, int scale_q8, int spread) {
+    uint16_t* fb = display_fb();
+    if (fb == nullptr || utf8 == nullptr || scale_q8 < 64) {
+        return;
+    }
+    int box_w = 0;
+    int box_h = 0;
+    const char* measure = utf8;
+    while (*measure != 0) {
+        const uint32_t cp = NextCp(measure);
+        if (cp == ' ') {
+            box_w += AdvanceOf(size);
+            continue;
+        }
+        const Glyph* g = FindGlyph(cp, size);
+        if (g == nullptr) {
+            box_w += AdvanceOf(size);
+            continue;
+        }
+        box_w += g->advance;
+        if (g->h > box_h) {
+            box_h = g->h;
+        }
+    }
+    if (box_w <= 0 || box_h <= 0) {
+        return;
+    }
+    const int dw = box_w * scale_q8 / 256;
+    const int dh = box_h * scale_q8 / 256;
+    const int origin_x = cx - dw / 2;
+    const int origin_y = cy - dh / 2;
+    int x = 0;
+    const char* s = utf8;
+    while (*s != 0) {
+        const uint32_t cp = NextCp(s);
+        if (cp == ' ') {
+            x += AdvanceOf(size);
+            continue;
+        }
+        const Glyph* g = FindGlyph(cp, size);
+        if (g == nullptr) {
+            x += AdvanceOf(size);
+            continue;
+        }
+        const int stride = (g->w + 7) >> 3;
+        for (int row = 0; row < g->h; ++row) {
+            const uint8_t* bits = g->bits + row * stride;
+            int y0 = origin_y + row * scale_q8 / 256;
+            int y1 = origin_y + (row + 1) * scale_q8 / 256;
+            if (y1 <= y0) {
+                y1 = y0 + 1;
+            }
+            y0 -= spread;
+            y1 += spread;
+            for (int col = 0; col < g->w; ++col) {
+                if ((bits[col >> 3] & (0x80 >> (col & 7))) == 0) {
+                    continue;
+                }
+                int x0 = origin_x + (x + col) * scale_q8 / 256;
+                int x1 = origin_x + (x + col + 1) * scale_q8 / 256;
+                if (x1 <= x0) {
+                    x1 = x0 + 1;
+                }
+                x0 -= spread;
+                x1 += spread;
+                for (int yy = y0; yy < y1; ++yy) {
+                    if (static_cast<unsigned>(yy) >= kScreenH) {
+                        continue;
+                    }
+                    uint16_t* rowp = fb + yy * kScreenW;
+                    for (int xx = x0; xx < x1; ++xx) {
+                        if (static_cast<unsigned>(xx) < kScreenW) {
+                            rowp[xx] = color;
+                        }
+                    }
+                }
+            }
+        }
+        x += g->advance;
+    }
+    if (dh > 0) {
+        display_dirty_add(origin_y < 0 ? 0 : origin_y, dh + 2);
     }
 }
