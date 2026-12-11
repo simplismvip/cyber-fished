@@ -7,6 +7,7 @@
 #include "tank.hpp"
 #include "bars_scene.hpp"
 #include "flame_scene.hpp"
+#include "solar_scene.hpp"
 #include "tree_scene.hpp"
 #include "wifi_time.hpp"
 
@@ -29,7 +30,7 @@ uint8_t LoadScene() {
         nvs_get_u8(handle, "scene", &scene);
         nvs_close(handle);
     }
-    return scene > 4 ? 0 : scene;
+    return scene > 5 ? 0 : scene;
 }
 
 void SaveScene(uint8_t scene) {
@@ -81,7 +82,7 @@ extern "C" void app_main(void) {
         aht20_poll();
         const ButtonEvent ev = button_poll();
         if (ev == ButtonEvent::Short) {
-            scene = static_cast<uint8_t>((scene + 1) % 5);
+            scene = static_cast<uint8_t>((scene + 1) % 6);
             SaveScene(scene);
             entered = true;
             const char* name = "tank";
@@ -93,6 +94,8 @@ extern "C" void app_main(void) {
                 name = "bars";
             } else if (scene == 4) {
                 name = "flame";
+            } else if (scene == 5) {
+                name = "solar";
             }
             ESP_LOGI(kTag, "scene %s", name);
         } else if (ev == ButtonEvent::Long && scene == 0) {
@@ -107,8 +110,10 @@ extern "C" void app_main(void) {
             tree_frame(dt);
         } else if (scene == 3) {
             bars_frame(dt);
-        } else {
+        } else if (scene == 4) {
             flame_frame(dt);
+        } else {
+            solar_frame(dt);
         }
         entered = false;
 

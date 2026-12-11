@@ -12,6 +12,7 @@ idf_component_register(
         "tree_scene.cpp"
         "bars_scene.cpp"
         "flame_scene.cpp"
+        "solar_scene.cpp"
     INCLUDE_DIRS "."
     EMBED_FILES
         "generated/bg.rgb565"
