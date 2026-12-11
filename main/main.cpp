@@ -6,8 +6,11 @@
 #include "info_scene.hpp"
 #include "tank.hpp"
 #include "bars_scene.hpp"
+#include "clock_scene.hpp"
+#include "count_scene.hpp"
 #include "flame_scene.hpp"
 #include "firefly_scene.hpp"
+#include "heart_scene.hpp"
 #include "moon_scene.hpp"
 #include "petal_scene.hpp"
 #include "rose_scene.hpp"
@@ -35,7 +38,7 @@ uint8_t LoadScene() {
         nvs_get_u8(handle, "scene", &scene);
         nvs_close(handle);
     }
-    return scene > 10 ? 0 : scene;
+    return scene > 13 ? 0 : scene;
 }
 
 void SaveScene(uint8_t scene) {
@@ -87,7 +90,7 @@ extern "C" void app_main(void) {
         aht20_poll();
         const ButtonEvent ev = button_poll();
         if (ev == ButtonEvent::Short) {
-            scene = static_cast<uint8_t>((scene + 1) % 11);
+            scene = static_cast<uint8_t>((scene + 1) % 14);
             SaveScene(scene);
             entered = true;
             const char* name = "tank";
@@ -111,6 +114,12 @@ extern "C" void app_main(void) {
                 name = "rose";
             } else if (scene == 10) {
                 name = "petal";
+            } else if (scene == 11) {
+                name = "clock";
+            } else if (scene == 12) {
+                name = "heart";
+            } else if (scene == 13) {
+                name = "count";
             }
             ESP_LOGI(kTag, "scene %s", name);
         } else if (ev == ButtonEvent::Long && scene == 0) {
@@ -137,8 +146,14 @@ extern "C" void app_main(void) {
             moon_frame(dt);
         } else if (scene == 9) {
             rose_frame(dt);
-        } else {
+        } else if (scene == 10) {
             petal_frame(dt);
+        } else if (scene == 11) {
+            clock_frame(dt);
+        } else if (scene == 12) {
+            heart_frame(dt);
+        } else {
+            count_frame(dt);
         }
         entered = false;
 

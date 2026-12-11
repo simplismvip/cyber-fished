@@ -17,8 +17,7 @@ enum SpriteId {
     kSpBubble,
     kSpPellet,
     kSpJelly0,
-    kSpTree = kSpJelly0 + 8,
-    kSpCount
+    kSpCount = kSpJelly0 + 8,
 };
 
 struct Sprite {
