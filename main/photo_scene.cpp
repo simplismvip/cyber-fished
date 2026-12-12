@@ -1,16 +1,60 @@
 #include "photo_scene.hpp"
 
+#include "assets.hpp"
 #include "display.hpp"
 #include "photo240.h"
+#include "wifi_config.h"
+#include "wifi_time.hpp"
+
+#include <esp_http_client.h>
+#include <esp_log.h>
+#include <esp_mac.h>
+#include <esp_timer.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include <atomic>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
 
 namespace {
 
+constexpr const char* kTag = "photo";
 constexpr int kSrc = PHOTO_W;
 constexpr int kScale = kScreenW / kSrc;
 constexpr int kScan = 60;
+constexpr int kHeader = 12;
+constexpr int kPayload = PHOTO_W * PHOTO_H * 2;
+constexpr int kBlob = kHeader + kPayload;
+constexpr int64_t kSessionUs = 120LL * 1000000LL;
+constexpr int kPollMs = 1500;
+
+enum class Mode : uint8_t { Show, Wait, Message };
 
 uint8_t s_row[kScreenH];
 int s_band = -80;
+Mode s_mode = Mode::Show;
+char s_code[8] = {};
+char s_msg[24] = {};
+int64_t s_msg_until = 0;
+int64_t s_wait_until = 0;
+std::atomic<bool> s_cancel{false};
+std::atomic<bool> s_task_busy{false};
+TaskHandle_t s_task = nullptr;
+
+// 堆上分配：静态 28KB 会挤占 DMA 区，导致 240x240 帧缓冲申请失败。
+uint16_t* s_live = nullptr;
+bool s_has_live = false;
+
+bool EnsureLiveBuffer() {
+    if (s_live != nullptr) {
+        return true;
+    }
+    s_live = static_cast<uint16_t*>(std::malloc(kPayload));
+    return s_live != nullptr;
+}
 
 uint16_t Dim565(uint16_t color, uint8_t k) {
     const uint16_t r = (color >> 11) & 0x1F;
@@ -42,14 +86,11 @@ void BuildRows() {
     }
 }
 
-}  // namespace
-
-void photo_frame(float dt_sec) {
-    (void)dt_sec;
+void DrawCrt(const uint16_t* src) {
     BuildRows();
     uint16_t* fb = display_fb();
     for (int sy = 0; sy < kSrc; ++sy) {
-        const uint16_t* line = &photo[sy * kSrc];
+        const uint16_t* line = &src[sy * kSrc];
         for (int s = 0; s < kScale; ++s) {
             const int y = sy * kScale + s;
             const uint8_t k = s_row[y];
@@ -63,5 +104,308 @@ void photo_frame(float dt_sec) {
     if (s_band > kScreenH + 80) {
         s_band = -80;
     }
+}
+
+void CenterText(int y, const char* text, int size, uint16_t color) {
+    const int w = font_measure(text, size);
+    font_draw((kScreenW - w) / 2, y, text, size, color);
+}
+
+void FillBlack() {
+    uint16_t* fb = display_fb();
+    for (int i = 0; i < kScreenW * kScreenH; ++i) {
+        fb[i] = 0;
+    }
+}
+
+void ShowMessage(const char* text, int ms) {
+    std::snprintf(s_msg, sizeof(s_msg), "%s", text);
+    s_mode = Mode::Message;
+    s_msg_until = esp_timer_get_time() + static_cast<int64_t>(ms) * 1000;
+}
+
+void DeviceId(char* out, size_t n) {
+    uint8_t mac[6] = {};
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    std::snprintf(out, n, "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4],
+                  mac[5]);
+}
+
+bool ExtractJsonString(const char* json, const char* key, char* out, size_t out_n) {
+    char needle[32];
+    std::snprintf(needle, sizeof(needle), "\"%s\"", key);
+    const char* p = std::strstr(json, needle);
+    if (!p) {
+        return false;
+    }
+    p = std::strchr(p + std::strlen(needle), ':');
+    if (!p) {
+        return false;
+    }
+    ++p;
+    while (*p == ' ' || *p == '\t') {
+        ++p;
+    }
+    if (*p != '"') {
+        return false;
+    }
+    ++p;
+    size_t i = 0;
+    while (*p && *p != '"' && i + 1 < out_n) {
+        out[i++] = *p++;
+    }
+    out[i] = 0;
+    return i > 0;
+}
+
+struct HttpBuf {
+    uint8_t* data = nullptr;
+    int len = 0;
+    int cap = 0;
+};
+
+esp_err_t OnHttp(esp_http_client_event_t* evt) {
+    if (evt->event_id != HTTP_EVENT_ON_DATA || evt->user_data == nullptr) {
+        return ESP_OK;
+    }
+    auto* buf = static_cast<HttpBuf*>(evt->user_data);
+    if (buf->data == nullptr) {
+        return ESP_OK;
+    }
+    if (buf->len + evt->data_len > buf->cap) {
+        return ESP_FAIL;
+    }
+    std::memcpy(buf->data + buf->len, evt->data, evt->data_len);
+    buf->len += evt->data_len;
+    return ESP_OK;
+}
+
+bool HttpExchange(const char* url, esp_http_client_method_t method, const char* body, HttpBuf* buf,
+                  int* status_out) {
+    esp_http_client_config_t cfg = {};
+    cfg.url = url;
+    cfg.method = method;
+    cfg.timeout_ms = 8000;
+    cfg.event_handler = OnHttp;
+    cfg.user_data = buf;
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (!client) {
+        return false;
+    }
+    esp_http_client_set_header(client, "User-Agent", "esp32-fished");
+    esp_http_client_set_header(client, "x-fished-device", "1");
+    if (body != nullptr) {
+        esp_http_client_set_header(client, "Content-Type", "application/json");
+        esp_http_client_set_post_field(client, body, static_cast<int>(std::strlen(body)));
+    }
+    const esp_err_t err = esp_http_client_perform(client);
+    if (status_out) {
+        *status_out = esp_http_client_get_status_code(client);
+    }
+    esp_http_client_cleanup(client);
+    return err == ESP_OK;
+}
+
+bool ParsePh24(const uint8_t* blob, int len) {
+    if (len < kBlob || std::memcmp(blob, "PH24", 4) != 0) {
+        return false;
+    }
+    const uint16_t w = static_cast<uint16_t>(blob[4] | (blob[5] << 8));
+    const uint16_t h = static_cast<uint16_t>(blob[6] | (blob[7] << 8));
+    if (w != PHOTO_W || h != PHOTO_H) {
+        return false;
+    }
+    if (!EnsureLiveBuffer()) {
+        return false;
+    }
+    std::memcpy(s_live, blob + kHeader, kPayload);
+    s_has_live = true;
+    return true;
+}
+
+void CloseSession(const char* code) {
+    if (FISH_PHOTO_SERVER[0] == '\0' || code[0] == '\0') {
+        return;
+    }
+    char url[160];
+    std::snprintf(url, sizeof(url), "%s/api/tools/photo/device/session/%s/close", FISH_PHOTO_SERVER, code);
+    HttpBuf empty;
+    int status = 0;
+    HttpExchange(url, HTTP_METHOD_POST, nullptr, &empty, &status);
+}
+
+void TransferTask(void*) {
+    s_task_busy = true;
+    char id[16] = {};
+    DeviceId(id, sizeof(id));
+
+    uint8_t* scratch = static_cast<uint8_t*>(std::malloc(kBlob + 64));
+    if (!scratch) {
+        ShowMessage("连不上", 2500);
+        s_code[0] = 0;
+        s_mode = Mode::Message;
+        s_task_busy = false;
+        s_task = nullptr;
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    char url[192];
+    char body[80];
+    std::snprintf(url, sizeof(url), "%s/api/tools/photo/device/session", FISH_PHOTO_SERVER);
+    std::snprintf(body, sizeof(body), "{\"device_id\":\"%s\"}", id);
+
+    HttpBuf buf{scratch, 0, kBlob + 63};
+    scratch[0] = 0;
+    int status = 0;
+    if (!HttpExchange(url, HTTP_METHOD_POST, body, &buf, &status) || status < 200 || status >= 300) {
+        std::free(scratch);
+        ShowMessage("连不上", 2500);
+        s_code[0] = 0;
+        s_task_busy = false;
+        s_task = nullptr;
+        vTaskDelete(nullptr);
+        return;
+    }
+    scratch[buf.len] = 0;
+    char code[8] = {};
+    if (!ExtractJsonString(reinterpret_cast<char*>(scratch), "code", code, sizeof(code))) {
+        std::free(scratch);
+        ShowMessage("连不上", 2500);
+        s_code[0] = 0;
+        s_task_busy = false;
+        s_task = nullptr;
+        vTaskDelete(nullptr);
+        return;
+    }
+    std::snprintf(s_code, sizeof(s_code), "%s", code);
+    s_mode = Mode::Wait;
+    s_wait_until = esp_timer_get_time() + kSessionUs;
+    ESP_LOGI(kTag, "session code %s", code);
+
+    bool got = false;
+    while (!s_cancel.load() && esp_timer_get_time() < s_wait_until) {
+        vTaskDelay(pdMS_TO_TICKS(kPollMs));
+        if (s_cancel.load()) {
+            break;
+        }
+        buf.len = 0;
+        std::snprintf(url, sizeof(url), "%s/api/tools/photo/device/session/%s", FISH_PHOTO_SERVER, code);
+        status = 0;
+        if (!HttpExchange(url, HTTP_METHOD_GET, nullptr, &buf, &status) || status < 200 ||
+            status >= 300) {
+            continue;
+        }
+        scratch[buf.len] = 0;
+        char st[16] = {};
+        ExtractJsonString(reinterpret_cast<char*>(scratch), "status", st, sizeof(st));
+        if (std::strcmp(st, "ready") != 0 && std::strstr(reinterpret_cast<char*>(scratch),
+                                                         "\"has_image\":true") == nullptr &&
+            std::strstr(reinterpret_cast<char*>(scratch), "\"has_image\": true") == nullptr) {
+            continue;
+        }
+
+        buf.len = 0;
+        std::snprintf(url, sizeof(url), "%s/api/tools/photo/device/session/%s/image", FISH_PHOTO_SERVER, code);
+        status = 0;
+        if (!HttpExchange(url, HTTP_METHOD_GET, nullptr, &buf, &status) || status != 200) {
+            continue;
+        }
+        if (ParsePh24(scratch, buf.len)) {
+            got = true;
+            ESP_LOGI(kTag, "image ok %d bytes", buf.len);
+            break;
+        }
+        ESP_LOGW(kTag, "bad image %d", buf.len);
+    }
+
+    std::free(scratch);
+    if (s_cancel.load()) {
+        CloseSession(code);
+        s_code[0] = 0;
+        s_mode = Mode::Show;
+    } else if (got) {
+        s_code[0] = 0;
+        s_mode = Mode::Show;
+    } else {
+        CloseSession(code);
+        s_code[0] = 0;
+        ShowMessage("已超时", 2500);
+    }
+
+    s_task_busy = false;
+    s_task = nullptr;
+    vTaskDelete(nullptr);
+}
+
+}  // namespace
+
+bool photo_waiting() { return s_mode == Mode::Wait || s_task_busy.load(); }
+
+void photo_begin_wait() {
+    if (s_task_busy.load()) {
+        return;
+    }
+    if (FISH_WIFI_SSID[0] == '\0') {
+        ShowMessage("未联网", 2500);
+        return;
+    }
+    if (FISH_PHOTO_SERVER[0] == '\0') {
+        ShowMessage("未配置服务器", 2800);
+        return;
+    }
+    if (!wifi_connected()) {
+        ShowMessage("未联网", 2500);
+        return;
+    }
+
+    s_cancel = false;
+    s_code[0] = 0;
+    s_mode = Mode::Wait;
+    std::snprintf(s_msg, sizeof(s_msg), "等待传图");
+    if (xTaskCreate(TransferTask, "photo_xfer", 8192, nullptr, 4, &s_task) != pdPASS) {
+        s_task = nullptr;
+        ShowMessage("连不上", 2500);
+    }
+}
+
+void photo_cancel() {
+    s_cancel = true;
+    if (!s_task_busy.load()) {
+        s_code[0] = 0;
+        s_mode = Mode::Show;
+    }
+}
+
+void photo_frame(float dt_sec) {
+    (void)dt_sec;
+    const uint16_t label = Rgb565(150, 160, 170);
+    const uint16_t white = Rgb565(240, 244, 248);
+    const uint16_t gold = Rgb565(230, 190, 110);
+
+    if (s_mode == Mode::Message) {
+        FillBlack();
+        CenterText(104, s_msg, 0, white);
+        display_flush_full();
+        if (esp_timer_get_time() >= s_msg_until) {
+            s_mode = Mode::Show;
+        }
+        return;
+    }
+
+    if (s_mode == Mode::Wait) {
+        FillBlack();
+        CenterText(48, "等待传图", 0, label);
+        if (s_code[0]) {
+            CenterText(100, s_code, 2, gold);
+        } else {
+            CenterText(108, "...", 1, label);
+        }
+        CenterText(188, "短按取消", 0, label);
+        display_flush_full();
+        return;
+    }
+
+    DrawCrt((s_has_live && s_live != nullptr) ? s_live : photo);
     display_flush_full();
 }
