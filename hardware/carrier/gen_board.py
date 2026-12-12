@@ -29,13 +29,89 @@ NETS = {
     13: "I2S_SD",   # GPIO5
 }
 
-UNCONNECTED = {
-    "J1": ["1", "6"],
-    "J2": ["4"],
+
+def unconnected_name(ref, pin):
+    return f"unconnected-({ref}-Pin_{pin}-Pad{pin})"
+
+
+# Only pin map. gen_sch labels and the route checker read this table;
+# do not copy pin-to-net assignments anywhere else.
+PIN_NETS = {
+    "J1": {
+        "1": unconnected_name("J1", "1"),
+        "2": "GND",
+        "3": "+3V3",
+        "4": "SPI_SCK",
+        "5": "LCD_RST",
+        "6": unconnected_name("J1", "6"),
+        "7": "I2S_WS",
+        "8": "I2S_SCK",
+    },
+    "J2": {
+        "1": "I2S_SD",
+        "2": "SPI_MOSI",
+        "3": "LCD_CS",
+        "4": unconnected_name("J2", "4"),
+        "5": "BOOT",
+        "6": "LCD_DC",
+        "7": "I2C_SDA",
+        "8": "I2C_SCL",
+    },
+    "J6": {
+        "1": "GND",
+        "2": "+3V3",
+        "3": "SPI_SCK",
+        "4": "SPI_MOSI",
+        "5": "LCD_RST",
+        "6": "LCD_DC",
+        "7": "LCD_CS",
+        "8": "+3V3",
+    },
+    "J3": {
+        "1": "I2S_SCK",
+        "2": "I2S_WS",
+        "3": "GND",
+    },
+    "J4": {
+        "1": "I2S_SD",
+        "2": "+3V3",
+        "3": "GND",
+    },
+    "J5": {
+        "1": "+3V3",
+        "2": "GND",
+        "3": "I2C_SCL",
+        "4": "I2C_SDA",
+    },
+    "SW1": {
+        "1": "BOOT",
+        "2": "GND",
+    },
 }
-for _ref, _pins in UNCONNECTED.items():
-    for _pin in _pins:
-        NETS[len(NETS) + 1] = f"unconnected-({_ref}-Pin_{_pin}-Pad{_pin})"
+
+
+def _register_pin_nets():
+    """Give each unconnected pin the same net id the PCB already uses."""
+    known = set(NETS.values())
+    for ref, pins in PIN_NETS.items():
+        for pin in sorted(pins, key=lambda n: int(n)):
+            name = pins[pin]
+            if name.startswith("unconnected-") and name != unconnected_name(ref, pin):
+                raise SystemExit(f"{ref} pin {pin} unconnected name must be {unconnected_name(ref, pin)}")
+            if name in known:
+                continue
+            if not name.startswith("unconnected-("):
+                raise SystemExit(f"{ref} pin {pin} uses unknown net {name}")
+            NETS[len(NETS) + 1] = name
+            known.add(name)
+    used = {name for pins in PIN_NETS.values() for name in pins.values()}
+    if used != set(NETS.values()):
+        missing = sorted(set(NETS.values()) - used)
+        extra = sorted(used - set(NETS.values()))
+        raise SystemExit(f"PIN_NETS does not cover NETS\n missing {missing}\n extra {extra}")
+
+
+_register_pin_nets()
 
 # 50 x 50 mm board, 2 mm corners. Origin at top-left of outline.
 X0, Y0, X1, Y1, CORNER = 0.0, 0.0, 50.0, 50.0, 2.0
@@ -260,13 +336,9 @@ def net_code(net):
     return next(k for k, v in NETS.items() if v == net)
 
 
-def with_unconnected(ref, nets):
-    """Add schematic per-pin nets for pins this board leaves unused."""
-    out = dict(nets)
-    for pin in UNCONNECTED.get(ref, []):
-        name = f"unconnected-({ref}-Pin_{pin}-Pad{pin})"
-        out[pin] = (net_code(name), name)
-    return out
+def pad_nets(ref):
+    """Pad number -> (net code, net name) from PIN_NETS."""
+    return {pin: (net_code(name), name) for pin, name in PIN_NETS[ref].items()}
 
 
 def segment(a, b, width, net, layer="F.Cu"):
@@ -586,65 +658,31 @@ def main():
     parts = [
         place(
             load_fp(lib, sock8),
-            *j1[0], j1[1], "J1", "ESP_L",
-            with_unconnected("J1", {
-                "2": (2, "GND"),
-                "3": (1, "+3V3"),
-                "4": (3, "SPI_SCK"),
-                "5": (5, "LCD_RST"),
-                "7": (12, "I2S_WS"),
-                "8": (11, "I2S_SCK"),
-            }),
-            side="B",
+            *j1[0], j1[1], "J1", "ESP_L", pad_nets("J1"), side="B",
         ),
         place(
             load_fp(lib, sock8),
-            *j2[0], j2[1], "J2", "ESP_R",
-            with_unconnected("J2", {
-                "1": (13, "I2S_SD"),
-                "2": (4, "SPI_MOSI"),
-                "3": (7, "LCD_CS"),
-                "5": (10, "BOOT"),
-                "6": (6, "LCD_DC"),
-                "7": (8, "I2C_SDA"),
-                "8": (9, "I2C_SCL"),
-            }),
-            side="B",
+            *j2[0], j2[1], "J2", "ESP_R", pad_nets("J2"), side="B",
         ),
         place(
             load_fp(lib, sock8),
-            *j6[0], j6[1], "J6", "TFT",
-            {
-                "1": (2, "GND"),
-                "2": (1, "+3V3"),
-                "3": (3, "SPI_SCK"),
-                "4": (4, "SPI_MOSI"),
-                "5": (5, "LCD_RST"),
-                "6": (6, "LCD_DC"),
-                "7": (7, "LCD_CS"),
-                "8": (1, "+3V3"),
-            },
+            *j6[0], j6[1], "J6", "TFT", pad_nets("J6"),
         ),
         place(
             load_fp(lib, sock3),
-            *j3[0], j3[1], "J3", "MIC_A",
-            {"1": (11, "I2S_SCK"), "2": (12, "I2S_WS"), "3": (2, "GND")},
+            *j3[0], j3[1], "J3", "MIC_A", pad_nets("J3"),
         ),
         place(
             load_fp(lib, sock3),
-            *j4[0], j4[1], "J4", "MIC_B",
-            {"1": (13, "I2S_SD"), "2": (1, "+3V3"), "3": (2, "GND")},
+            *j4[0], j4[1], "J4", "MIC_B", pad_nets("J4"),
         ),
         place(
             load_fp(lib, sock4),
-            *j5[0], j5[1], "J5", "AHT20",
-            {"1": (1, "+3V3"), "2": (2, "GND"), "3": (9, "I2C_SCL"), "4": (8, "I2C_SDA")},
-            side="B",
+            *j5[0], j5[1], "J5", "AHT20", pad_nets("J5"), side="B",
         ),
         place(
             load_fp("Button_Switch_THT", "SW_PUSH_6mm"),
-            *BOOT_XY, 0, "SW1", "BOOT",
-            {"1": (10, "BOOT"), "2": (2, "GND")},
+            *BOOT_XY, 0, "SW1", "BOOT", pad_nets("SW1"),
         ),
     ]
     for i, (hx, hy) in enumerate(HOLES, start=1):
@@ -799,33 +837,22 @@ def main():
         add_via(pt, "GND")
 
     pads = []
-    for n, pt in j1p.items():
-        pads.append((pt, {
-            2: "GND", 3: "+3V3", 4: "SPI_SCK", 5: "LCD_RST", 7: "I2S_WS", 8: "I2S_SCK",
-        }.get(n, f"unconnected-(J1-Pin_{n}-Pad{n})"), 0.85, 0.5))
-    for n, pt in j2p.items():
-        pads.append((pt, {
-            1: "I2S_SD", 2: "SPI_MOSI", 3: "LCD_CS", 5: "BOOT", 6: "LCD_DC",
-            7: "I2C_SDA", 8: "I2C_SCL",
-        }.get(n, f"unconnected-(J2-Pin_{n}-Pad{n})"), 0.85, 0.5))
-    for n, pt in j6p.items():
-        pads.append((pt, {
-            1: "GND", 2: "+3V3", 3: "SPI_SCK", 4: "SPI_MOSI", 5: "LCD_RST",
-            6: "LCD_DC", 7: "LCD_CS", 8: "+3V3",
-        }[n], 0.85, 0.5))
-    for n, pt, net in (
-        (1, j3p[1], "I2S_SCK"), (2, j3p[2], "I2S_WS"), (3, j3p[3], "GND"),
-        (1, j4p[1], "I2S_SD"), (2, j4p[2], "+3V3"), (3, j4p[3], "GND"),
-    ):
-        pads.append((pt, net, 0.85, 0.5))
-    for n, pt, net in (
-        (1, j5p[1], "+3V3"), (2, j5p[2], "GND"), (3, j5p[3], "I2C_SCL"), (4, j5p[4], "I2C_SDA"),
-    ):
-        pads.append((pt, net, 0.85, 0.5))
-    pads.append((sw1_boot, "BOOT", 1.0, 0.55))
-    pads.append((sw1_p1b, "BOOT", 1.0, 0.55))
-    pads.append((sw1_p2a, "GND", 1.0, 0.55))
-    pads.append((sw1_p2b, "GND", 1.0, 0.55))
+
+    def add_pads(points, ref, copper_r, hole_r):
+        for n, pt in points.items():
+            pads.append((pt, PIN_NETS[ref][str(n)], copper_r, hole_r))
+
+    add_pads(j1p, "J1", 0.85, 0.5)
+    add_pads(j2p, "J2", 0.85, 0.5)
+    add_pads(j6p, "J6", 0.85, 0.5)
+    add_pads(j3p, "J3", 0.85, 0.5)
+    add_pads(j4p, "J4", 0.85, 0.5)
+    add_pads(j5p, "J5", 0.85, 0.5)
+    # SW_PUSH_6mm has two copper pads for each pin number.
+    pads.append((sw1_boot, PIN_NETS["SW1"]["1"], 1.0, 0.55))
+    pads.append((sw1_p1b, PIN_NETS["SW1"]["1"], 1.0, 0.55))
+    pads.append((sw1_p2a, PIN_NETS["SW1"]["2"], 1.0, 0.55))
+    pads.append((sw1_p2b, PIN_NETS["SW1"]["2"], 1.0, 0.55))
     for hx, hy in HOLES:
         pads.append(((hx, hy), "", 1.1, 1.1))
     check_routes(segs, via_pts, pads)
@@ -843,7 +870,8 @@ def main():
     ):
         graphics.append(text(name, j6p[n][0], j6p[n][1] + 1.6, size=0.7, thick=0.12))
     graphics.append(text("BOOT", 16.2, 3.4, size=0.8))
-    graphics.append(circle(MIC_C, MIC_R, "F.SilkS"))
+    # MIC outline stays on Dwgs.User. A ⌀14.4 F.SilkS circle at MIC_C
+    # crosses J6 pad 8 and the 50 mm board edge.
     graphics.append(text("fished", (X0 + X1) / 2, Y0 + 3.0, size=1.2, thick=0.15))
 
     graphics.append(text("ESP32-C3", (ESP_X0 + ESP_X1) / 2, ESP_Y0 + 2.0, layer="B.SilkS", size=1.0))

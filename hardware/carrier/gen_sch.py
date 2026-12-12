@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gen_board import NETS, atom, parse  # noqa: E402
+from gen_board import NETS, PIN_NETS, atom, parse  # noqa: E402
 
 SYM = Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols")
 OUT = Path(__file__).with_name("carrier.kicad_sch")
@@ -31,58 +31,15 @@ FP_MH = "MountingHole:MountingHole_2.2mm_M2"
 
 POWER = {"+3V3", "GND"}
 
-# Pin number -> net. Must match gen_board.main().
+# Symbol placement only. Pin nets come from gen_board.PIN_NETS.
 PARTS = [
-    ("J1", "ESP_L", "Connector", "Conn_01x08_Socket", FP8, {
-        "1": "unconnected-(J1-Pin_1-Pad1)",
-        "2": "GND",
-        "3": "+3V3",
-        "4": "SPI_SCK",
-        "5": "LCD_RST",
-        "6": "unconnected-(J1-Pin_6-Pad6)",
-        "7": "I2S_WS",
-        "8": "I2S_SCK",
-    }),
-    ("J2", "ESP_R", "Connector", "Conn_01x08_Socket", FP8, {
-        "1": "I2S_SD",
-        "2": "SPI_MOSI",
-        "3": "LCD_CS",
-        "4": "unconnected-(J2-Pin_4-Pad4)",
-        "5": "BOOT",
-        "6": "LCD_DC",
-        "7": "I2C_SDA",
-        "8": "I2C_SCL",
-    }),
-    ("J6", "TFT", "Connector", "Conn_01x08_Socket", FP8, {
-        "1": "GND",
-        "2": "+3V3",
-        "3": "SPI_SCK",
-        "4": "SPI_MOSI",
-        "5": "LCD_RST",
-        "6": "LCD_DC",
-        "7": "LCD_CS",
-        "8": "+3V3",
-    }),
-    ("J5", "AHT20", "Connector", "Conn_01x04_Socket", FP4, {
-        "1": "+3V3",
-        "2": "GND",
-        "3": "I2C_SCL",
-        "4": "I2C_SDA",
-    }),
-    ("J3", "MIC_A", "Connector", "Conn_01x03_Socket", FP3, {
-        "1": "I2S_SCK",
-        "2": "I2S_WS",
-        "3": "GND",
-    }),
-    ("J4", "MIC_B", "Connector", "Conn_01x03_Socket", FP3, {
-        "1": "I2S_SD",
-        "2": "+3V3",
-        "3": "GND",
-    }),
-    ("SW1", "BOOT", "Switch", "SW_Push", FP_SW, {
-        "1": "BOOT",
-        "2": "GND",
-    }),
+    ("J1", "ESP_L", "Connector", "Conn_01x08_Socket", FP8, PIN_NETS["J1"]),
+    ("J2", "ESP_R", "Connector", "Conn_01x08_Socket", FP8, PIN_NETS["J2"]),
+    ("J6", "TFT", "Connector", "Conn_01x08_Socket", FP8, PIN_NETS["J6"]),
+    ("J5", "AHT20", "Connector", "Conn_01x04_Socket", FP4, PIN_NETS["J5"]),
+    ("J3", "MIC_A", "Connector", "Conn_01x03_Socket", FP3, PIN_NETS["J3"]),
+    ("J4", "MIC_B", "Connector", "Conn_01x03_Socket", FP3, PIN_NETS["J4"]),
+    ("SW1", "BOOT", "Switch", "SW_Push", FP_SW, PIN_NETS["SW1"]),
 ]
 
 HOLES = ["MH1", "MH2", "MH3", "MH4"]
@@ -409,12 +366,29 @@ def place_power_flags(sheet):
 
 
 def check_nets():
-    used = set()
-    for _ref, _value, _lib, _sym, _fp, nets in PARTS:
-        used.update(nets.values())
+    """Compare each schematic pin to PIN_NETS. A swapped pair still shares a name set."""
+    schematic = {ref: nets for ref, _value, _lib, _sym, _fp, nets in PARTS}
+    if set(schematic) != set(PIN_NETS):
+        missing = sorted(set(PIN_NETS) - set(schematic))
+        extra = sorted(set(schematic) - set(PIN_NETS))
+        raise SystemExit(f"schematic refs != PIN_NETS\n missing {missing}\n extra {extra}")
+    problems = []
+    for ref, board_pins in PIN_NETS.items():
+        sch_pins = schematic[ref]
+        pins = set(board_pins) | set(sch_pins)
+        for pin in sorted(pins, key=lambda n: int(n)):
+            got = sch_pins.get(pin)
+            want = board_pins.get(pin)
+            if got != want:
+                problems.append(f"{ref} pin {pin}: schematic {got!r} != board {want!r}")
+    if problems:
+        raise SystemExit("pin net mismatch\n" + "\n".join(problems))
+    used = {name for pins in schematic.values() for name in pins.values()}
     board = set(NETS.values())
     if used != board:
-        raise SystemExit(f"net mismatch vs gen_board.NETS\n missing {sorted(board - used)}\n extra {sorted(used - board)}")
+        raise SystemExit(
+            f"net mismatch vs gen_board.NETS\n missing {sorted(board - used)}\n extra {sorted(used - board)}"
+        )
 
 
 def patch_project():
