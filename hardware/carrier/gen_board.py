@@ -32,6 +32,52 @@ NETS = {
 # 50 x 50 mm board, 2 mm corners. Origin at top-left of outline.
 X0, Y0, X1, Y1, CORNER = 0.0, 0.0, 50.0, 50.0, 2.0
 
+# TFT module outline 44 x 34, centered on 50 x 50 board.
+TFT_W, TFT_H = 44.0, 34.0
+TFT_X0 = (X0 + X1 - TFT_W) / 2.0   # 3.0
+TFT_Y0 = (Y0 + Y1 - TFT_H) / 2.0   # 8.0
+TFT_X1, TFT_Y1 = TFT_X0 + TFT_W, TFT_Y0 + TFT_H
+# Header along bottom edge of glass module (adjust after physical check).
+# 8 pins @ 2.54, centered under module:
+TFT_PIN1_X = (X0 + X1) / 2.0 - 3.5 * 2.54
+TFT_PIN_Y = TFT_Y1 - 2.5
+
+# ESP on back: 18 x 22.5, USB at bottom, antenna at top.
+ESP_W, ESP_H = 18.0, 22.5
+ESP_X0 = (X0 + X1 - ESP_W) / 2.0
+ESP_Y0 = 4.0
+ESP_X1, ESP_Y1 = ESP_X0 + ESP_W, ESP_Y0 + ESP_H
+ESP_ROW_L = ESP_X0 + (ESP_W - 15.24) / 2.0
+ESP_ROW_R = ESP_ROW_L + 15.24
+ESP_PIN1_Y = ESP_Y1 - 2.36   # USB end ≈ same offset as voices
+ESP_PIN8_Y = ESP_PIN1_Y - 7 * 2.54
+
+# MIC front-right, 2 rows 7.62 apart.
+MIC_C = (43.0, 43.0)
+MIC_R = 7.2
+MIC_X = MIC_C[0] - 2.54
+MIC_ROW_A = MIC_C[1] - 7.62 / 2.0
+MIC_ROW_B = MIC_C[1] + 7.62 / 2.0
+
+# AHT20 on back, bottom-left.
+AHT_X, AHT_Y = 8.0, 42.0
+
+# External BOOT switch front bottom-left.
+BOOT_XY = (6.0, 44.0)
+
+# M2 holes, 2.5 mm from edges.
+HOLE_R = 2.5
+HOLES = [
+    (X0 + HOLE_R, Y0 + HOLE_R),
+    (X1 - HOLE_R, Y0 + HOLE_R),
+    (X0 + HOLE_R, Y1 - HOLE_R),
+    (X1 - HOLE_R, Y1 - HOLE_R),
+]
+
+# Antenna keepout near top between ESP rows (back side sensitive).
+ANT_X0, ANT_X1 = ESP_ROW_L + 1.0, ESP_ROW_R - 1.0
+ANT_Y0, ANT_Y1 = Y0 + 0.4, ESP_PIN8_Y + 1.5
+
 
 def uid() -> str:
     return str(uuid.uuid4())
