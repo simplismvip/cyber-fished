@@ -151,6 +151,8 @@ void wifi_clear_credentials() {
     }
     if (s_wifi_inited) {
         esp_wifi_disconnect();
+        esp_wifi_stop();
+        s_up = false;
     }
 }
 
@@ -160,6 +162,12 @@ bool wifi_save_credentials(const char* ssid, const char* pass) {
     }
     if (pass == nullptr) {
         pass = "";
+    }
+    if (std::strlen(ssid) > sizeof(wifi_config_t::sta.ssid) - 1) {
+        return false;
+    }
+    if (std::strlen(pass) > sizeof(wifi_config_t::sta.password) - 1) {
+        return false;
     }
     nvs_handle_t handle = 0;
     if (nvs_open(kNvsNs, NVS_READWRITE, &handle) != ESP_OK) {
