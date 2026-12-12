@@ -122,15 +122,16 @@ def device_status(code: str, request: Request) -> dict:
 
 @app.get("/api/device/session/{code}/image")
 def device_image(code: str) -> Response:
-    blob = sessions.take_image(code.strip())
+    # 非破坏性读取：设备下载中断可以重试，拿到并校验通过后由设备调 /close 收尾。
+    blob = sessions.peek_image(code.strip())
     if blob is None:
         raise HTTPException(status_code=404, detail="没有可下载的图片")
-    sessions.close_session(code.strip())
     return Response(content=blob, media_type="application/octet-stream")
 
 
 @app.post("/api/device/session/{code}/close")
 def device_close(code: str) -> dict:
+    sessions.mark_image_done(code.strip())
     sessions.close_session(code.strip())
     return {"ok": True}
 

@@ -25,6 +25,9 @@ constexpr const char* kNvsPass = "pass";
 std::atomic<bool> s_up{false};
 bool s_sntp = false;
 bool s_wifi_inited = false;
+// wifi_start() 可重入（取消配网后要回到 STA），netif 和事件处理器只建一次。
+bool s_sta_netif = false;
+bool s_handlers = false;
 
 void StartSntp() {
     if (s_sntp) {
@@ -97,17 +100,24 @@ void wifi_start() {
 
     esp_netif_init();
     esp_event_loop_create_default();
-    esp_netif_create_default_wifi_sta();
+    if (!s_sta_netif) {
+        esp_netif_create_default_wifi_sta();
+        s_sta_netif = true;
+    }
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t err = esp_wifi_init(&init);
-    if (err != ESP_OK) {
+    // 配网路径已经 esp_wifi_init 过，这里会拿到 INVALID_STATE，属于正常重入。
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(kTag, "wifi init: %s", esp_err_to_name(err));
         return;
     }
     s_wifi_inited = true;
-    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &OnEvent, nullptr);
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &OnEvent, nullptr);
+    if (!s_handlers) {
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &OnEvent, nullptr);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &OnEvent, nullptr);
+        s_handlers = true;
+    }
 
     wifi_config_t cfg = {};
     snprintf(reinterpret_cast<char*>(cfg.sta.ssid), sizeof(cfg.sta.ssid), "%s", ssid);
@@ -141,19 +151,13 @@ bool wifi_has_credentials() {
     return NvsReadCredentials(ssid, sizeof(ssid), pass, sizeof(pass));
 }
 
-void wifi_clear_credentials() {
-    nvs_handle_t handle = 0;
-    if (nvs_open(kNvsNs, NVS_READWRITE, &handle) == ESP_OK) {
-        nvs_erase_key(handle, kNvsSsid);
-        nvs_erase_key(handle, kNvsPass);
-        nvs_commit(handle);
-        nvs_close(handle);
+void wifi_sta_suspend() {
+    if (!s_wifi_inited) {
+        return;
     }
-    if (s_wifi_inited) {
-        esp_wifi_disconnect();
-        esp_wifi_stop();
-        s_up = false;
-    }
+    esp_wifi_disconnect();
+    esp_wifi_stop();
+    s_up = false;
 }
 
 bool wifi_save_credentials(const char* ssid, const char* pass) {

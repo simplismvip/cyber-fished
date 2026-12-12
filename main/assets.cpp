@@ -26,7 +26,10 @@ struct Glyph {
     const uint8_t* bits = nullptr;
 };
 
-constexpr int kMaxGlyphs = 64;
+// 容量必须覆盖 font.bin 的全部字形（当前 108 个），留出后续加字的余量。
+// 原来写死 64：字形按分组顺序排列，前 64 个几乎全是分组 0 的小字，
+// 分组 1/2/3（大时钟、温湿度、倒计时）整组被静默丢弃，屏幕上直接空白。
+constexpr int kMaxGlyphs = 160;
 Glyph s_glyphs[kMaxGlyphs];
 int s_glyph_count = 0;
 
@@ -107,6 +110,11 @@ void assets_init() {
         return;
     }
     const int glyphs = ReadU16(kFontStart + 4);
+    if (glyphs > kMaxGlyphs) {
+        // 静默截断会让缺字表现为「屏幕一片空白」，极难定位，这里必须吵。
+        ESP_LOGE(kTag, "font pack has %d glyphs, capacity %d: raise kMaxGlyphs", glyphs,
+                 kMaxGlyphs);
+    }
     s_glyph_count = 0;
     for (int i = 0; i < glyphs && s_glyph_count < kMaxGlyphs; ++i) {
         const uint8_t* e = kFontStart + 8 + i * 12;

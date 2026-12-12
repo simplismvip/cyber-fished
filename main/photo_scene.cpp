@@ -10,6 +10,7 @@
 #include <esp_http_client.h>
 #include <esp_log.h>
 #include <esp_mac.h>
+#include <esp_rom_crc.h>
 #include <esp_timer.h>
 
 #include <freertos/FreeRTOS.h>
@@ -30,7 +31,10 @@ constexpr int kHeader = 12;
 constexpr int kPayload = PHOTO_W * PHOTO_H * 2;
 constexpr int kBlob = kHeader + kPayload;
 constexpr int64_t kSessionUs = 120LL * 1000000LL;
-constexpr int kPollMs = 1500;
+// 每次轮询都是一次完整 TLS 握手（C3 上几百毫秒 CPU，且优先级高于主循环，
+// 握手期间屏幕会定住）。120 秒会话里 1500ms 间隔约 80 次握手，拉到 5000ms 降到约 24 次。
+// 服务端 device_session.py 的 last_seen 窗口已同步放宽到 20 秒。
+constexpr int kPollMs = 5000;
 
 enum class Mode : uint8_t { Show, Wait, Message };
 
@@ -209,12 +213,28 @@ bool HttpExchange(const char* url, esp_http_client_method_t method, const char* 
 }
 
 bool ParsePh24(const uint8_t* blob, int len) {
+    // 取消后才到达的图片直接丢弃，别把已取消会话的结果写进显示缓冲。
+    if (s_cancel.load()) {
+        return false;
+    }
     if (len < kBlob || std::memcmp(blob, "PH24", 4) != 0) {
         return false;
     }
     const uint16_t w = static_cast<uint16_t>(blob[4] | (blob[5] << 8));
     const uint16_t h = static_cast<uint16_t>(blob[6] | (blob[7] << 8));
     if (w != PHOTO_W || h != PHOTO_H) {
+        return false;
+    }
+    // 头部偏移 8 是小端 CRC32，覆盖其后 kPayload 字节。服务端用 zlib.crc32 生成，
+    // esp_rom_crc32_le 与其算法一致（miniz 的 mz_crc32 就是映射到这个 ROM 函数）。
+    const uint32_t want = static_cast<uint32_t>(blob[8]) |
+                          (static_cast<uint32_t>(blob[9]) << 8) |
+                          (static_cast<uint32_t>(blob[10]) << 16) |
+                          (static_cast<uint32_t>(blob[11]) << 24);
+    const uint32_t got = esp_rom_crc32_le(0, blob + kHeader, kPayload);
+    if (want != got) {
+        ESP_LOGE(kTag, "crc mismatch want=%08x got=%08x", static_cast<unsigned>(want),
+                 static_cast<unsigned>(got));
         return false;
     }
     if (!EnsureLiveBuffer()) {
@@ -280,6 +300,20 @@ void TransferTask(void*) {
         vTaskDelete(nullptr);
         return;
     }
+    // 建会话这几秒里用户可能已经按了取消。photo_cancel() 只置 s_cancel 并把 UI 拉回 Show，
+    // 这里若无条件写回 Wait，屏幕和状态灯会重新进等待，下一次短按的语义就乱了。
+    if (s_cancel.load()) {
+        ESP_LOGW(kTag, "cancelled while opening session, closing %s", code);
+        // 先释放再发关闭请求：CloseSession 不碰 scratch，但它是完整的 HTTPS 握手，
+        // 手上少压 28.8KB 更稳。这行原本漏了，每次「建会话中取消」都会漏一块堆。
+        std::free(scratch);
+        CloseSession(code);
+        s_code[0] = 0;
+        s_task_busy = false;
+        s_task = nullptr;
+        vTaskDelete(nullptr);
+        return;
+    }
     std::snprintf(s_code, sizeof(s_code), "%s", code);
     s_mode = Mode::Wait;
     s_wait_until = esp_timer_get_time() + kSessionUs;
@@ -329,7 +363,15 @@ void TransferTask(void*) {
             ESP_LOGW(kTag, "image ok %d bytes", buf.len);
             break;
         }
-        ESP_LOGW(kTag, "bad image %d", buf.len);
+        // 短包说明下载被截断（网络抖动），服务端 blob 还在，重下同一份即可。
+        // 之前服务端是破坏性读取，这时重试只会拿到 404，整个会话直接作废。
+        if (buf.len < kBlob) {
+            ESP_LOGW(kTag, "short image %d/%d, retry", buf.len, kBlob);
+        } else {
+            // 长度对但 CRC 不过 = blob 本身是坏的，重下多少次都一样，直接放弃。
+            ESP_LOGE(kTag, "bad image %d bytes, give up", buf.len);
+            break;
+        }
     }
 
     std::free(scratch);
@@ -338,6 +380,8 @@ void TransferTask(void*) {
         s_code[0] = 0;
         s_mode = Mode::Show;
     } else if (got) {
+        // 服务端改成非破坏性读取后，取图不再自动关会话，由设备在拿到并校验通过后显式收尾。
+        CloseSession(code);
         s_code[0] = 0;
         s_mode = Mode::Show;
     } else {
@@ -375,6 +419,7 @@ void photo_begin_wait() {
     std::snprintf(s_msg, sizeof(s_msg), "等待传图");
     if (xTaskCreate(TransferTask, "photo_xfer", 8192, nullptr, 4, &s_task) != pdPASS) {
         s_task = nullptr;
+        s_mode = Mode::Show;
         ShowMessage("连不上", 2500);
     }
 }

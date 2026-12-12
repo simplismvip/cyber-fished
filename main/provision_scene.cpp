@@ -52,8 +52,13 @@ void provision_frame(bool entered) {
 
 bool provision_handle_short() {
     const ProvState state = wifi_provision_state();
-    if (state == ProvState::Portal || state == ProvState::Saving) {
+    if (state == ProvState::Portal) {
         wifi_provision_stop();
+        return true;
+    }
+    // 保存/重启中吞掉短按：避免打断 NVS 写入，或把已经排好的重启撤销掉。
+    // 原来的实现把 Saving 也算作可取消，会和 httpd 任务里的写入竞争。
+    if (state == ProvState::Saving || state == ProvState::Rebooting) {
         return true;
     }
     return false;

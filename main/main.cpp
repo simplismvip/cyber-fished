@@ -39,6 +39,10 @@ constexpr const char* kTag = "app";
 #define SCENE_BENCH 0
 constexpr uint8_t kSceneCount = 17;
 
+// 有凭证但连不上时，等这么久就自动开热点。多半是密码填错了，
+// 没有这条兜底的话设备会一直安静地重连，用户完全看不出出了什么问题。
+constexpr int64_t kStaGiveupUs = 20LL * 1000000LL;
+
 const char* SceneName(uint8_t scene) {
     switch (scene) {
         case 0:
@@ -135,12 +139,16 @@ extern "C" void app_main(void) {
     wifi_start();
 #if !SCENE_BENCH
     // 尚无凭证时自动开 SoftAP，避免手机连到已关闭的缓存热点。
-    if (!wifi_has_credentials()) {
+    const bool have_creds = wifi_has_credentials();
+    if (!have_creds) {
         scene = 16;
         SaveScene(scene);
         wifi_provision_start();
         ESP_LOGW(kTag, "无 Wi-Fi 凭证，已开 SoftAP，请连接后打开 192.168.4.1");
     }
+    const int64_t sta_deadline = esp_timer_get_time() + kStaGiveupUs;
+    // 本次开机只自动开一次热点。用户取消配网后不再反复拉起，免得变成死循环。
+    bool portal_opened = !have_creds;
 #endif
 
     int64_t last = esp_timer_get_time();
@@ -184,8 +192,12 @@ extern "C" void app_main(void) {
         }
 #endif
         if (ev == ButtonEvent::Short) {
-            if (scene == 15 && photo_waiting()) {
+            // 传图等待中短按 = 取消本次等待。按键必须在这里吞掉，
+            // 否则会继续往下走到场景切换，用户按「取消」却被踢到下一个场景。
+            const bool consumed = scene == 15 && photo_waiting();
+            if (consumed) {
                 photo_cancel();
+                ESP_LOGI(kTag, "photo wait cancelled");
             }
 #if SCENE_BENCH
             if (fps_frames > 0) {
@@ -208,7 +220,9 @@ extern "C" void app_main(void) {
             entered = true;
             ESP_LOGI(kTag, "scene %s", SceneName(scene));
 #else
-            if (scene == 16 && provision_handle_short()) {
+            if (consumed) {
+                entered = true;
+            } else if (scene == 16 && provision_handle_short()) {
                 entered = true;
             } else {
                 scene = static_cast<uint8_t>((scene + 1) % kSceneCount);
@@ -225,6 +239,20 @@ extern "C" void app_main(void) {
             provision_handle_long();
             entered = true;
         }
+
+#if !SCENE_BENCH
+        // 凭证存在却一直连不上：多半是密码错了。等一会儿自动开热点让用户重配，
+        // 否则设备会一直安静地重连，用户看不出出了什么问题。
+        if (!portal_opened && scene != 16 && esp_timer_get_time() >= sta_deadline &&
+            !wifi_connected()) {
+            portal_opened = true;
+            scene = 16;
+            SaveScene(scene);
+            entered = true;
+            wifi_provision_start();
+            ESP_LOGW(kTag, "STA 长时间连不上，已开 SoftAP，请重新配置 Wi-Fi");
+        }
+#endif
 
         if (scene == 0) {
             tank_frame(dt, entered);

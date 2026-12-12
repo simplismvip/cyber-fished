@@ -11,6 +11,8 @@ from typing import Dict, Optional
 from convert import MAGIC
 
 TTL_SEC = 120
+# 设备轮询间隔 5 秒、单次 HTTP 超时 8 秒，最坏一轮约 13 秒；留 20 秒窗口。
+DEVICE_ONLINE_SEC = 20
 
 
 @dataclass
@@ -74,7 +76,7 @@ def get_session(code: str) -> Optional[Session]:
         if now - session.created > TTL_SEC:
             _sessions.pop(code, None)
             return None
-        # 设备超过 8 秒没轮询，对网页视为离线感
+        # 设备超过 DEVICE_ONLINE_SEC 没轮询，对网页视为离线
         return session
 
 
@@ -90,7 +92,7 @@ def upload_image(code: str, blob: bytes) -> Optional[str]:
         if now - session.created > TTL_SEC:
             _sessions.pop(code, None)
             return "会话已超时，请在板子上重新长按"
-        if now - session.last_seen > 8:
+        if now - session.last_seen > DEVICE_ONLINE_SEC:
             return "设备似乎已离开，请重新长按后再发"
         if session.status not in ("waiting", "ready"):
             return "当前不可上传"
@@ -99,15 +101,26 @@ def upload_image(code: str, blob: bytes) -> Optional[str]:
         return None
 
 
-def take_image(code: str) -> Optional[bytes]:
+def peek_image(code: str) -> Optional[bytes]:
+    """只读取，不清空。
+
+    原来的 take_image() 是破坏性读取：取走的同时把 blob 清掉、会话置 done。
+    设备在下载途中断线时 blob 就没了，重试只会拿到 404，整个会话作废。
+    现在设备下载失败可以重试，拿到并校验通过后由设备显式调 /close 收尾。
+    """
     with _lock:
         session = _sessions.get(code)
         if session is None or session.image is None:
             return None
-        blob = session.image
-        session.image = None
-        session.status = "done"
-        return blob
+        return session.image
+
+
+def mark_image_done(code: str) -> None:
+    with _lock:
+        session = _sessions.get(code)
+        if session is not None and session.image is not None:
+            session.image = None
+            session.status = "done"
 
 
 def close_session(code: str) -> None:
@@ -120,7 +133,7 @@ def public_status(code: str) -> dict:
     if session is None:
         return {"ok": False, "status": "offline", "message": "离线"}
     age = time.time() - session.last_seen
-    online = age <= 8
+    online = age <= DEVICE_ONLINE_SEC
     if not online and session.status == "waiting":
         return {"ok": True, "status": "offline", "message": "设备未在等待", "code": code}
     label = {
