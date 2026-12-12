@@ -9,6 +9,7 @@
 #include "clock_scene.hpp"
 #include "count_scene.hpp"
 #include "photo_scene.hpp"
+#include "provision_scene.hpp"
 #include "flame_scene.hpp"
 #include "firefly_scene.hpp"
 #include "heart_scene.hpp"
@@ -39,7 +40,7 @@ uint8_t LoadScene() {
         nvs_get_u8(handle, "scene", &scene);
         nvs_close(handle);
     }
-    return scene > 15 ? 0 : scene;
+    return scene > 16 ? 0 : scene;
 }
 
 void SaveScene(uint8_t scene) {
@@ -91,44 +92,58 @@ extern "C" void app_main(void) {
         aht20_poll();
         const ButtonEvent ev = button_poll();
         if (ev == ButtonEvent::Short) {
-            scene = static_cast<uint8_t>((scene + 1) % 16);
-            SaveScene(scene);
-            entered = true;
-            const char* name = "tank";
-            if (scene == 1) {
-                name = "info";
-            } else if (scene == 2) {
-                name = "tree";
-            } else if (scene == 3) {
-                name = "bars";
-            } else if (scene == 4) {
-                name = "flame";
-            } else if (scene == 5) {
-                name = "solar";
-            } else if (scene == 6) {
-                name = "firework";
-            } else if (scene == 7) {
-                name = "firefly";
-            } else if (scene == 8) {
-                name = "moon";
-            } else if (scene == 9) {
-                name = "rose";
-            } else if (scene == 10) {
-                name = "petal";
-            } else if (scene == 11) {
-                name = "clock";
-            } else if (scene == 12) {
-                name = "heart";
-            } else if (scene == 13) {
-                name = "year";
-            } else if (scene == 14) {
-                name = "birth";
-            } else if (scene == 15) {
-                name = "photo";
+            if (scene == 15 && photo_waiting()) {
+                photo_cancel();
             }
-            ESP_LOGI(kTag, "scene %s", name);
+            if (scene == 16 && provision_handle_short()) {
+                entered = true;
+            } else {
+                scene = static_cast<uint8_t>((scene + 1) % 17);
+                SaveScene(scene);
+                entered = true;
+                const char* name = "tank";
+                if (scene == 1) {
+                    name = "info";
+                } else if (scene == 2) {
+                    name = "tree";
+                } else if (scene == 3) {
+                    name = "bars";
+                } else if (scene == 4) {
+                    name = "flame";
+                } else if (scene == 5) {
+                    name = "solar";
+                } else if (scene == 6) {
+                    name = "firework";
+                } else if (scene == 7) {
+                    name = "firefly";
+                } else if (scene == 8) {
+                    name = "moon";
+                } else if (scene == 9) {
+                    name = "rose";
+                } else if (scene == 10) {
+                    name = "petal";
+                } else if (scene == 11) {
+                    name = "clock";
+                } else if (scene == 12) {
+                    name = "heart";
+                } else if (scene == 13) {
+                    name = "year";
+                } else if (scene == 14) {
+                    name = "birth";
+                } else if (scene == 15) {
+                    name = "photo";
+                } else if (scene == 16) {
+                    name = "provision";
+                }
+                ESP_LOGI(kTag, "scene %s", name);
+            }
         } else if (ev == ButtonEvent::Long && scene == 0) {
             tank_feed();
+        } else if (ev == ButtonEvent::Long && scene == 15) {
+            photo_begin_wait();
+        } else if (ev == ButtonEvent::Long && scene == 16) {
+            provision_handle_long();
+            entered = true;
         }
 
         if (scene == 0) {
@@ -161,8 +176,10 @@ extern "C" void app_main(void) {
             count_year_frame(dt, entered);
         } else if (scene == 14) {
             count_birth_frame(dt, entered);
-        } else {
+        } else if (scene == 15) {
             photo_frame(dt);
+        } else if (scene == 16) {
+            provision_frame(entered);
         }
         entered = false;
 
