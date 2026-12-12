@@ -29,6 +29,14 @@ NETS = {
     13: "I2S_SD",   # GPIO5
 }
 
+UNCONNECTED = {
+    "J1": ["1", "6"],
+    "J2": ["4"],
+}
+for _ref, _pins in UNCONNECTED.items():
+    for _pin in _pins:
+        NETS[len(NETS) + 1] = f"unconnected-({_ref}-Pin_{_pin}-Pad{_pin})"
+
 # 50 x 50 mm board, 2 mm corners. Origin at top-left of outline.
 X0, Y0, X1, Y1, CORNER = 0.0, 0.0, 50.0, 50.0, 2.0
 
@@ -216,7 +224,7 @@ def expand_pad_layers(node):
             expand_pad_layers(child)
 
 
-def place(tree, x, y, rot, ref, value, pad_nets):
+def place(tree, x, y, rot, ref, value, pad_nets, side="F"):
     set_prop(tree, "Reference", ref)
     set_prop(tree, "Value", value)
     assign_nets(tree, pad_nets)
@@ -226,6 +234,7 @@ def place(tree, x, y, rot, ref, value, pad_nets):
     for i, child in enumerate(tree):
         if isinstance(child, list) and atom(child[0]) == "layer":
             layer_at = i
+            child[1] = f'"{side}.Cu"'
             break
     tree.insert(layer_at + 1, ["uuid", f'"{uid()}"'])
     tree.insert(layer_at + 2, ["at", f"{x:.4f}", f"{y:.4f}", str(rot)])
@@ -247,6 +256,15 @@ def pad_xy(origin, deg, local):
 
 def net_code(net):
     return next(k for k, v in NETS.items() if v == net)
+
+
+def with_unconnected(ref, nets):
+    """Add schematic per-pin nets for pins this board leaves unused."""
+    out = dict(nets)
+    for pin in UNCONNECTED.get(ref, []):
+        name = f"unconnected-({ref}-Pin_{pin}-Pad{pin})"
+        out[pin] = (net_code(name), name)
+    return out
 
 
 def segment(a, b, width, net, layer="F.Cu"):
@@ -402,8 +420,91 @@ def gnd_zone(layer, name):
 
 
 def main():
-    """Task 2+ adds module placement and routing; scaffold writes outline + pours."""
-    parts = []
+    j1 = ((ESP_ROW_L, ESP_PIN1_Y), 180)
+    j2 = ((ESP_ROW_R, ESP_PIN1_Y), 180)
+    j6 = ((TFT_PIN1_X, TFT_PIN_Y), 90)
+    j3 = ((MIC_X, MIC_ROW_A), 90)
+    j4 = ((MIC_X, MIC_ROW_B), 90)
+    j5 = ((AHT_X, AHT_Y), 90)
+
+    sock8 = "PinSocket_1x08_P2.54mm_Vertical"
+    sock3 = "PinSocket_1x03_P2.54mm_Vertical"
+    sock4 = "PinSocket_1x04_P2.54mm_Vertical"
+    lib = "Connector_PinSocket_2.54mm"
+
+    parts = [
+        place(
+            load_fp(lib, sock8),
+            *j1[0], j1[1], "J1", "ESP_L",
+            with_unconnected("J1", {
+                "2": (2, "GND"),
+                "3": (1, "+3V3"),
+                "4": (3, "SPI_SCK"),
+                "5": (5, "LCD_RST"),
+                "7": (12, "I2S_WS"),
+                "8": (11, "I2S_SCK"),
+            }),
+            side="B",
+        ),
+        place(
+            load_fp(lib, sock8),
+            *j2[0], j2[1], "J2", "ESP_R",
+            with_unconnected("J2", {
+                "1": (13, "I2S_SD"),
+                "2": (4, "SPI_MOSI"),
+                "3": (7, "LCD_CS"),
+                "5": (10, "BOOT"),
+                "6": (6, "LCD_DC"),
+                "7": (8, "I2C_SDA"),
+                "8": (9, "I2C_SCL"),
+            }),
+            side="B",
+        ),
+        place(
+            load_fp(lib, sock8),
+            *j6[0], j6[1], "J6", "TFT",
+            {
+                "1": (2, "GND"),
+                "2": (1, "+3V3"),
+                "3": (3, "SPI_SCK"),
+                "4": (4, "SPI_MOSI"),
+                "5": (5, "LCD_RST"),
+                "6": (6, "LCD_DC"),
+                "7": (7, "LCD_CS"),
+                "8": (1, "+3V3"),
+            },
+        ),
+        place(
+            load_fp(lib, sock3),
+            *j3[0], j3[1], "J3", "MIC_A",
+            {"1": (11, "I2S_SCK"), "2": (12, "I2S_WS"), "3": (2, "GND")},
+        ),
+        place(
+            load_fp(lib, sock3),
+            *j4[0], j4[1], "J4", "MIC_B",
+            {"1": (13, "I2S_SD"), "2": (1, "+3V3"), "3": (2, "GND")},
+        ),
+        place(
+            load_fp(lib, sock4),
+            *j5[0], j5[1], "J5", "AHT20",
+            {"1": (1, "+3V3"), "2": (2, "GND"), "3": (9, "I2C_SCL"), "4": (8, "I2C_SDA")},
+            side="B",
+        ),
+        place(
+            load_fp("Button_Switch_THT", "SW_PUSH_6mm"),
+            *BOOT_XY, 0, "SW1", "BOOT",
+            {"1": (10, "BOOT"), "2": (2, "GND")},
+        ),
+    ]
+    for i, (hx, hy) in enumerate(HOLES, start=1):
+        parts.append(
+            place(
+                load_fp("MountingHole", "MountingHole_2.2mm_M2"),
+                hx, hy, 0, f"MH{i}", "MountingHole_2.2mm_M2",
+                {},
+            )
+        )
+
     tracks = []
     vias = []
     graphics = []
@@ -415,7 +516,7 @@ def main():
     nets = "\n".join(f'\t(net {i} "{name}")' for i, name in NETS.items())
     body = "\n".join(dump(item, 1) for item in parts + tracks + vias + graphics + zones)
     OUT.write_text(header + "\t(net 0 \"\")\n" + nets + "\n" + body + "\n\t(embedded_fonts no)\n)\n")
-    print(f"wrote {OUT}")
+    print(f"wrote {OUT} ({len(parts)} footprints)")
 
 
 if __name__ == "__main__":
