@@ -8,16 +8,23 @@
 #include <esp_netif.h>
 #include <esp_sntp.h>
 #include <esp_wifi.h>
+#include <nvs.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 
 namespace {
 
 constexpr const char* kTag = "wifi";
+constexpr const char* kNvsNs = "wifi";
+constexpr const char* kNvsSsid = "ssid";
+constexpr const char* kNvsPass = "pass";
+
 std::atomic<bool> s_up{false};
 bool s_sntp = false;
+bool s_wifi_inited = false;
 
 void StartSntp() {
     if (s_sntp) {
@@ -46,11 +53,45 @@ void OnEvent(void*, esp_event_base_t base, int32_t id, void*) {
     }
 }
 
+bool NvsReadCredentials(char* ssid, size_t ssid_len, char* pass, size_t pass_len) {
+    if (ssid_len > 0) {
+        ssid[0] = '\0';
+    }
+    if (pass_len > 0) {
+        pass[0] = '\0';
+    }
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNvsNs, NVS_READONLY, &handle) != ESP_OK) {
+        return false;
+    }
+    size_t len = ssid_len;
+    if (nvs_get_str(handle, kNvsSsid, ssid, &len) != ESP_OK && ssid_len > 0) {
+        ssid[0] = '\0';
+    }
+    len = pass_len;
+    if (nvs_get_str(handle, kNvsPass, pass, &len) != ESP_OK && pass_len > 0) {
+        pass[0] = '\0';
+    }
+    nvs_close(handle);
+    return ssid_len > 0 && ssid[0] != '\0';
+}
+
 }  // namespace
 
 void wifi_start() {
-    if (FISH_WIFI_SSID[0] == '\0') {
-        ESP_LOGI(kTag, "未配置 Wi-Fi，时间场景显示 --:-- 。编辑 main/wifi_config.h 后重新编译");
+    char ssid[sizeof(wifi_config_t::sta.ssid)] = {};
+    char pass[sizeof(wifi_config_t::sta.password)] = {};
+
+    if (FISH_WIFI_SSID[0] != '\0') {
+        std::strncpy(ssid, FISH_WIFI_SSID, sizeof(ssid) - 1);
+        std::strncpy(pass, FISH_WIFI_PASS, sizeof(pass) - 1);
+    } else if (!NvsReadCredentials(ssid, sizeof(ssid), pass, sizeof(pass))) {
+        ESP_LOGI(kTag, "未配置 Wi-Fi，时间场景显示 --:-- 。配网或编辑 main/wifi_config.h 后重新编译");
+        return;
+    }
+
+    if (ssid[0] == '\0') {
+        ESP_LOGI(kTag, "未配置 Wi-Fi，时间场景显示 --:-- 。配网或编辑 main/wifi_config.h 后重新编译");
         return;
     }
 
@@ -64,13 +105,14 @@ void wifi_start() {
         ESP_LOGE(kTag, "wifi init: %s", esp_err_to_name(err));
         return;
     }
+    s_wifi_inited = true;
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &OnEvent, nullptr);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &OnEvent, nullptr);
 
     wifi_config_t cfg = {};
-    std::strncpy(reinterpret_cast<char*>(cfg.sta.ssid), FISH_WIFI_SSID, sizeof(cfg.sta.ssid) - 1);
-    std::strncpy(reinterpret_cast<char*>(cfg.sta.password), FISH_WIFI_PASS, sizeof(cfg.sta.password) - 1);
-    cfg.sta.threshold.authmode = FISH_WIFI_PASS[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    snprintf(reinterpret_cast<char*>(cfg.sta.ssid), sizeof(cfg.sta.ssid), "%s", ssid);
+    snprintf(reinterpret_cast<char*>(cfg.sta.password), sizeof(cfg.sta.password), "%s", pass);
+    cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     cfg.sta.pmf_cfg.capable = true;
     cfg.sta.pmf_cfg.required = false;
 
@@ -79,7 +121,7 @@ void wifi_start() {
     esp_wifi_start();
     esp_wifi_set_ps(WIFI_PS_NONE);
     esp_log_level_set("wifi", ESP_LOG_WARN);
-    ESP_LOGI(kTag, "connecting to %s, free internal %u", FISH_WIFI_SSID,
+    ESP_LOGI(kTag, "connecting to %s, free internal %u", ssid,
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
 }
 
@@ -88,4 +130,48 @@ bool wifi_connected() { return s_up.load(); }
 bool time_valid() {
     const time_t now = time(nullptr);
     return now > 1700000000;
+}
+
+bool wifi_has_credentials() {
+    if (FISH_WIFI_SSID[0] != '\0') {
+        return true;
+    }
+    char ssid[sizeof(wifi_config_t::sta.ssid)] = {};
+    char pass[sizeof(wifi_config_t::sta.password)] = {};
+    return NvsReadCredentials(ssid, sizeof(ssid), pass, sizeof(pass));
+}
+
+void wifi_clear_credentials() {
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNvsNs, NVS_READWRITE, &handle) == ESP_OK) {
+        nvs_erase_key(handle, kNvsSsid);
+        nvs_erase_key(handle, kNvsPass);
+        nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (s_wifi_inited) {
+        esp_wifi_disconnect();
+    }
+}
+
+bool wifi_save_credentials(const char* ssid, const char* pass) {
+    if (ssid == nullptr || ssid[0] == '\0') {
+        return false;
+    }
+    if (pass == nullptr) {
+        pass = "";
+    }
+    nvs_handle_t handle = 0;
+    if (nvs_open(kNvsNs, NVS_READWRITE, &handle) != ESP_OK) {
+        return false;
+    }
+    esp_err_t err = nvs_set_str(handle, kNvsSsid, ssid);
+    if (err == ESP_OK) {
+        err = nvs_set_str(handle, kNvsPass, pass);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err == ESP_OK;
 }
