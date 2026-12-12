@@ -317,6 +317,25 @@ def pts_node(pts):
     return ["pts"] + [["xy", f"{x:.4f}", f"{y:.4f}"] for x, y in pts]
 
 
+def header_through_setup(source: str) -> str:
+    """Return PCB text through the closing paren of (setup ...), dropping net list and body."""
+    marker = "\n\t(setup"
+    start = source.find(marker)
+    if start == -1:
+        raise SystemExit("carrier.kicad_pcb: missing (setup")
+    paren = source.rfind("(", 0, start + len(marker))
+    depth = 0
+    for j in range(paren, len(source)):
+        c = source[j]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return source[: j + 1] + "\n"
+    raise SystemExit("carrier.kicad_pcb: unclosed (setup")
+
+
 def gnd_zone(layer, name):
     inset = 0.4
     return [
@@ -346,10 +365,7 @@ def main():
     zones = [gnd_zone("F.Cu", "GND_F"), gnd_zone("B.Cu", "GND_B")]
 
     source = OUT.read_text()
-    cut = source.find("\n\t(net ")
-    if cut == -1:
-        cut = source.find("\n\t(embedded_fonts no)")
-    header = source[:cut] + "\n"
+    header = header_through_setup(source)
     nets = "\n".join(f'\t(net {i} "{name}")' for i, name in NETS.items())
     body = "\n".join(dump(item, 1) for item in parts + tracks + vias + graphics + zones)
     OUT.write_text(header + "\t(net 0 \"\")\n" + nets + "\n" + body + "\n\t(embedded_fonts no)\n)\n")
