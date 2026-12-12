@@ -3,6 +3,7 @@
 #include "display.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -19,13 +20,26 @@ struct Unit {
     int16_t y;
 };
 
-Unit s_unit[kN];
-int s_sx[kN];
-int s_sy[kN];
-int s_hit[kScreenH][8];
-uint8_t s_hitn[kScreenH];
+// 大数组改堆分配，给启动时 240×240 帧缓冲腾出连续 BSS/堆空间
+Unit* s_unit = nullptr;
+int* s_sx = nullptr;
+int* s_sy = nullptr;
+int* s_hit = nullptr;  // [kScreenH][8] 展平
+uint8_t* s_hitn = nullptr;
 bool s_ready = false;
 float s_time = 0;
+
+bool EnsureBuf() {
+    if (s_unit != nullptr) {
+        return true;
+    }
+    s_unit = static_cast<Unit*>(std::malloc(sizeof(Unit) * kN));
+    s_sx = static_cast<int*>(std::malloc(sizeof(int) * kN));
+    s_sy = static_cast<int*>(std::malloc(sizeof(int) * kN));
+    s_hit = static_cast<int*>(std::malloc(sizeof(int) * kScreenH * 8));
+    s_hitn = static_cast<uint8_t*>(std::malloc(kScreenH));
+    return s_unit && s_sx && s_sy && s_hit && s_hitn;
+}
 
 void Plot(int x, int y, uint16_t color) {
     if (static_cast<unsigned>(x) >= kScreenW || static_cast<unsigned>(y) >= kScreenH) {
@@ -35,7 +49,7 @@ void Plot(int x, int y, uint16_t color) {
 }
 
 void BuildUnit() {
-    if (s_ready) {
+    if (s_ready || !EnsureBuf()) {
         return;
     }
     for (int i = 0; i < kN; ++i) {
@@ -53,7 +67,7 @@ void AddHit(int y, int x) {
     if (static_cast<unsigned>(y) >= kScreenH || s_hitn[y] >= 8) {
         return;
     }
-    s_hit[y][s_hitn[y]++] = x;
+    s_hit[y * 8 + s_hitn[y]++] = x;
 }
 
 void Edge(int x0, int y0, int x1, int y1) {
@@ -82,7 +96,7 @@ void Fill(int scale_q8) {
         s_sx[i] = (kCx << 8) + ((s_unit[i].x * scale_q8) >> 8);
         s_sy[i] = (kCy << 8) - ((s_unit[i].y * scale_q8) >> 8);
     }
-    std::memset(s_hitn, 0, sizeof(s_hitn));
+    std::memset(s_hitn, 0, kScreenH);
     for (int i = 0; i < kN; ++i) {
         const int j = i + 1 == kN ? 0 : i + 1;
         Edge(s_sx[i], s_sy[i], s_sx[j], s_sy[j]);
@@ -104,14 +118,15 @@ void Fill(int scale_q8) {
         if (n < 2) {
             continue;
         }
+        int* row = s_hit + y * 8;
         for (int a = 1; a < n; ++a) {
-            const int key = s_hit[y][a];
+            const int key = row[a];
             int b = a;
-            while (b > 0 && s_hit[y][b - 1] > key) {
-                s_hit[y][b] = s_hit[y][b - 1];
+            while (b > 0 && row[b - 1] > key) {
+                row[b] = row[b - 1];
                 --b;
             }
-            s_hit[y][b] = key;
+            row[b] = key;
         }
         int t = (y - top) * 256 / span;
         if (t < 0) {
@@ -124,8 +139,8 @@ void Fill(int scale_q8) {
         const uint16_t color = Rgb565(255, static_cast<uint8_t>(g), static_cast<uint8_t>(bcol));
         const uint16_t shine = Rgb565(255, 236, 240);
         for (int i = 0; i + 1 < n; i += 2) {
-            int x0 = (s_hit[y][i] + 255) >> 8;
-            int x1 = s_hit[y][i + 1] >> 8;
+            int x0 = (row[i] + 255) >> 8;
+            int x1 = row[i + 1] >> 8;
             if (x0 < 0) {
                 x0 = 0;
             }
@@ -174,6 +189,9 @@ void Spark(int index, int scale_q8) {
 }  // namespace
 
 void heart_frame(float dt_sec) {
+    if (!EnsureBuf()) {
+        return;
+    }
     float step = dt_sec > 0.0f ? dt_sec : 0.05f;
     if (step > 0.1f) {
         step = 0.1f;

@@ -2,6 +2,7 @@
 
 #include "display.hpp"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -56,14 +57,24 @@ struct Flake {
 int16_t SinQ15(uint16_t angle) { return kSinQ15[static_cast<uint8_t>(angle >> 8)]; }
 
 uint32_t s_rng = 0x1234567;
-uint8_t s_shape[kTn];
-uint8_t s_tint[kTn];
-uint8_t s_base_g[kTn];
+uint8_t* s_shape = nullptr;
+uint8_t* s_tint = nullptr;
+uint8_t* s_base_g = nullptr;
 Bulb s_bulbs[kBulbs];
 Flake s_flakes[kFlakes];
 uint16_t s_tick = 0;
 uint16_t s_breath = 0;
 bool s_ready = false;
+
+bool EnsureBuf() {
+    if (s_shape != nullptr) {
+        return true;
+    }
+    s_shape = static_cast<uint8_t*>(std::malloc(kTn));
+    s_tint = static_cast<uint8_t*>(std::malloc(kTn));
+    s_base_g = static_cast<uint8_t*>(std::malloc(kTn));
+    return s_shape && s_tint && s_base_g;
+}
 
 uint8_t Rnd8() {
     s_rng ^= s_rng << 13;
@@ -101,7 +112,10 @@ void PlotCell(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
 void PlaceFlake(Flake& flake, bool from_top);
 
 void InitTree() {
-    std::memset(s_shape, 0, sizeof(s_shape));
+    if (!EnsureBuf()) {
+        return;
+    }
+    std::memset(s_shape, 0, kTn);
     for (int y = kTop; y <= kBot; ++y) {
         const int hw = HalfWidth(y);
         for (int x = (kTw / 2) - hw; x <= (kTw / 2) + hw; ++x) {
@@ -273,6 +287,9 @@ void DrawTree() {
 
 void tree_frame(float dt_sec) {
     (void)dt_sec;
+    if (!EnsureBuf()) {
+        return;
+    }
     if (!s_ready) {
         InitTree();
         s_ready = true;

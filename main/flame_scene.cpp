@@ -2,6 +2,7 @@
 
 #include "display.hpp"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -14,8 +15,8 @@ constexpr int kScale = 5;
 constexpr int kCooling = 42;
 constexpr int kSparking = 210;
 
-uint8_t s_heat[kFireN];
-uint8_t s_pal[256][3];
+uint8_t* s_heat = nullptr;
+uint8_t* s_pal = nullptr;  // [256][3] 展平
 uint8_t s_ctrl[kCtrlN];
 uint8_t s_ctrl_target[kCtrlN];
 uint8_t s_base_col[kFireW];
@@ -23,6 +24,15 @@ uint8_t s_env_tick = 0;
 uint32_t s_rng = 0x9E3779B9u;
 bool s_ready = false;
 int s_wind_tick = 0;
+
+bool EnsureBuf() {
+    if (s_heat != nullptr) {
+        return true;
+    }
+    s_heat = static_cast<uint8_t*>(std::malloc(kFireN));
+    s_pal = static_cast<uint8_t*>(std::malloc(256 * 3));
+    return s_heat && s_pal;
+}
 
 uint8_t Rnd8() {
     s_rng ^= s_rng << 13;
@@ -45,13 +55,14 @@ void PaletteInit() {
         const int b = a < 5 ? a + 1 : 5;
         const int t = (i * 5) % 256;
         for (int c = 0; c < 3; ++c) {
-            s_pal[i][c] = static_cast<uint8_t>(kStops[a][c] + (static_cast<int>(kStops[b][c]) - kStops[a][c]) * t / 256);
+            s_pal[i * 3 + c] =
+                static_cast<uint8_t>(kStops[a][c] + (static_cast<int>(kStops[b][c]) - kStops[a][c]) * t / 256);
         }
     }
 }
 
 void FireInit() {
-    std::memset(s_heat, 0, sizeof(s_heat));
+    std::memset(s_heat, 0, kFireN);
     for (int i = 0; i < kCtrlN; ++i) {
         s_ctrl[i] = static_cast<uint8_t>(70 + (Rnd8() % 160));
         s_ctrl_target[i] = s_ctrl[i];
@@ -122,7 +133,7 @@ void BlitFire() {
     const int oy = kScreenH - kFireH * kScale - 16;
     for (int y = 0; y < kFireH; ++y) {
         for (int x = 0; x < kFireW; ++x) {
-            const uint8_t* rgb = s_pal[s_heat[y * kFireW + x]];
+            const uint8_t* rgb = s_pal + static_cast<size_t>(s_heat[y * kFireW + x]) * 3;
             if (rgb[0] == 0 && rgb[1] == 0 && rgb[2] == 0) {
                 continue;
             }
@@ -142,6 +153,9 @@ void BlitFire() {
 }  // namespace
 
 void flame_frame(float dt_sec) {
+    if (!EnsureBuf()) {
+        return;
+    }
     (void)dt_sec;
     if (!s_ready) {
         FireInit();

@@ -25,7 +25,9 @@ extern const uint8_t kBgEnd[] asm("_binary_bg_rgb565_end");
 extern const uint8_t kBgDimStart[] asm("_binary_bg_dim_rgb565_start");
 extern const uint8_t kBgDimEnd[] asm("_binary_bg_dim_rgb565_end");
 
-uint16_t* s_fb = nullptr;
+// 静态帧缓冲：堆最大连续块被卡在 ~112KiB，115200 分配必失败；堆留给 Wi‑Fi/TLS。
+alignas(4) uint16_t s_fb_storage[kScreenW * kScreenH];
+uint16_t* s_fb = s_fb_storage;
 SemaphoreHandle_t s_flush_done = nullptr;
 esp_lcd_panel_handle_t s_panel = nullptr;
 int s_dirty_y0 = kScreenH;
@@ -84,21 +86,15 @@ void FlushSpan(int y0, int y1) {
 }  // namespace
 
 bool display_init() {
-    const size_t fb_bytes = kScreenW * kScreenH * sizeof(uint16_t);
-    ESP_LOGI(kTag, "free internal before fb: %u",
-             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
-    s_fb = static_cast<uint16_t*>(
-        heap_caps_aligned_alloc(4, fb_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
-    if (s_fb == nullptr) {
-        // DMA 区不够时退到普通 internal（含 retention），刷屏靠 DMA strip。
-        s_fb = static_cast<uint16_t*>(heap_caps_aligned_alloc(4, fb_bytes, MALLOC_CAP_INTERNAL));
-    }
-    if (s_fb == nullptr) {
-        ESP_LOGE(kTag, "framebuffer alloc failed (%u bytes)", static_cast<unsigned>(fb_bytes));
-        return false;
-    }
-    ESP_LOGI(kTag, "fb %u bytes, free internal now %u", static_cast<unsigned>(fb_bytes),
-             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+    const size_t fb_bytes = sizeof(s_fb_storage);
+    ESP_LOGI(kTag, "static fb %u bytes, heap internal=%u/%u dma_largest=%u retention=%u/%u",
+             static_cast<unsigned>(fb_bytes),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(
+                 heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_RETENTION)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_RETENTION)));
 
     if ((size_t)(kBgEnd - kBgStart) != fb_bytes || (size_t)(kBgDimEnd - kBgDimStart) != fb_bytes) {
         ESP_LOGE(kTag, "background size mismatch");

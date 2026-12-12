@@ -2,6 +2,7 @@
 
 #include "display.hpp"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -26,10 +27,21 @@ struct Mote {
     uint8_t kind;
 };
 
-Mote s_motes[kMotes];
+Mote* s_motes = nullptr;
 uint32_t s_rng = 0xA5F00Du;
 int s_gap = 1;
 bool s_ready = false;
+
+bool EnsureBuf() {
+    if (s_motes != nullptr) {
+        return true;
+    }
+    s_motes = static_cast<Mote*>(std::malloc(sizeof(Mote) * kMotes));
+    if (s_motes != nullptr) {
+        std::memset(s_motes, 0, sizeof(Mote) * kMotes);
+    }
+    return s_motes != nullptr;
+}
 
 uint8_t Rnd() {
     s_rng ^= s_rng << 13;
@@ -195,12 +207,14 @@ void DrawStreak(const Mote& mote, int steps) {
 }
 
 void Draw() {
-    for (const Mote& mote : s_motes) {
+    for (int i = 0; i < kMotes; ++i) {
+        const Mote& mote = s_motes[i];
         if (mote.kind == 2) {
             DrawStreak(mote, 4);
         }
     }
-    for (const Mote& mote : s_motes) {
+    for (int i = 0; i < kMotes; ++i) {
+        const Mote& mote = s_motes[i];
         if (mote.kind == 1) {
             DrawStreak(mote, 4);
         } else if (mote.kind == 3) {
@@ -214,8 +228,11 @@ void Draw() {
 
 void firework_frame(float dt_sec) {
     (void)dt_sec;
+    if (!EnsureBuf()) {
+        return;
+    }
     if (!s_ready) {
-        std::memset(s_motes, 0, sizeof(s_motes));
+        std::memset(s_motes, 0, sizeof(Mote) * kMotes);
         s_gap = 1;
         s_ready = true;
     }

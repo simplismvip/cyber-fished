@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -36,11 +37,22 @@ struct Spark {
     uint8_t tint;
 };
 
-Spark s_sparks[kPool];
+Spark* s_sparks = nullptr;
 uint32_t s_rng = 0xC0FFEEU;
 float s_time = 0;
 int s_mark = -1;
 bool s_birth = false;
+
+bool EnsureBuf() {
+    if (s_sparks != nullptr) {
+        return true;
+    }
+    s_sparks = static_cast<Spark*>(std::malloc(sizeof(Spark) * kPool));
+    if (s_sparks != nullptr) {
+        std::memset(s_sparks, 0, sizeof(Spark) * kPool);
+    }
+    return s_sparks != nullptr;
+}
 
 uint8_t Rnd() {
     s_rng ^= s_rng << 13;
@@ -111,7 +123,8 @@ void BoomAround(int cx, int cy) {
 }
 
 void StepSparks() {
-    for (Spark& spark : s_sparks) {
+    for (int si = 0; si < kPool; ++si) {
+        Spark& spark = s_sparks[si];
         if (spark.life == 0) {
             continue;
         }
@@ -128,7 +141,8 @@ void StepSparks() {
 }
 
 void DrawSparks() {
-    for (const Spark& spark : s_sparks) {
+    for (int si = 0; si < kPool; ++si) {
+        const Spark& spark = s_sparks[si];
         if (spark.life == 0) {
             continue;
         }
@@ -187,11 +201,14 @@ void DrawPop(const char* text, int size, int cy, uint16_t glow, uint16_t ink, fl
 }
 
 void Run(float dt_sec, bool entered, bool birth) {
+    if (!EnsureBuf()) {
+        return;
+    }
     if (entered) {
         s_time = 0;
         s_mark = -1;
         s_birth = birth;
-        std::memset(s_sparks, 0, sizeof(s_sparks));
+        std::memset(s_sparks, 0, sizeof(Spark) * kPool);
     }
     s_birth = birth;
     float step = dt_sec > 0.0f ? dt_sec : 0.05f;
