@@ -419,6 +419,29 @@ def gnd_zone(layer, name):
     ]
 
 
+def keepout_zone():
+    return [
+        "zone",
+        ["net", "0"],
+        ["net_name", '""'],
+        ["layers", '"F.Cu"', '"B.Cu"'],
+        ["uuid", f'"{uid()}"'],
+        ["name", '"ANTENNA"'],
+        ["hatch", "edge", "0.5"],
+        ["priority", "0"],
+        ["connect_pads", ["clearance", "0"]],
+        ["min_thickness", "0.25"],
+        ["filled_areas_thickness", "no"],
+        ["keepout",
+         ["tracks", "not_allowed"],
+         ["vias", "not_allowed"],
+         ["pads", "not_allowed"],
+         ["copperpour", "not_allowed"]],
+        ["fill", ["thermal_gap", "0.5"], ["thermal_bridge_width", "0.5"]],
+        ["polygon", pts_node([(ANT_X0, ANT_Y0), (ANT_X1, ANT_Y0), (ANT_X1, ANT_Y1), (ANT_X0, ANT_Y1)])],
+    ]
+
+
 def main():
     j1 = ((ESP_ROW_L, ESP_PIN1_Y), 180)
     j2 = ((ESP_ROW_R, ESP_PIN1_Y), 180)
@@ -505,11 +528,106 @@ def main():
             )
         )
 
+    def p(origin_rot, local):
+        return pad_xy(origin_rot[0], origin_rot[1], local)
+
+    pin = lambda n: (0.0, (n - 1) * 2.54)
+    j1p = {n: p(j1, pin(n)) for n in range(1, 9)}
+    j2p = {n: p(j2, pin(n)) for n in range(1, 9)}
+    j6p = {n: p(j6, pin(n)) for n in range(1, 9)}
+    j3p = {n: p(j3, pin(n)) for n in range(1, 4)}
+    j4p = {n: p(j4, pin(n)) for n in range(1, 4)}
+    j5p = {n: p(j5, pin(n)) for n in range(1, 5)}
+    sw1_boot = pad_xy(BOOT_XY, 0, (0.0, 0.0))
+
     tracks = []
     vias = []
+
+    # TFT (J6) → ESP headers on back: short front stubs, one via each, direct back links.
+    tft_via_y = 37.5
+    spi_lcd = [
+        (3, j1p[4], "SPI_SCK"),
+        (4, j2p[2], "SPI_MOSI"),
+        (5, j1p[5], "LCD_RST"),
+        (6, j2p[6], "LCD_DC"),
+        (7, j2p[3], "LCD_CS"),
+    ]
+    for j6_n, esp_pt, net in spi_lcd:
+        fp = j6p[j6_n]
+        vp = (fp[0], tft_via_y)
+        tracks += chain([fp, vp], 0.25, net, "F.Cu")
+        vias.append(via(vp, net))
+        if abs(esp_pt[0] - fp[0]) < 0.01:
+            tracks += chain([vp, esp_pt], 0.25, net, "B.Cu")
+        else:
+            tracks += chain([vp, (esp_pt[0], tft_via_y), esp_pt], 0.25, net, "B.Cu")
+
+    # I2C on back, routed outside the antenna keepout (x > ANT_X1).
+    tracks += chain(
+        [j5p[3], (33.2, j5p[3][1]), (33.2, j2p[8][1]), j2p[8]],
+        0.25, "I2C_SCL", "B.Cu",
+    )
+    tracks += chain(
+        [j5p[4], (34.7, j5p[4][1]), (34.7, j2p[7][1]), j2p[7]],
+        0.25, "I2C_SDA", "B.Cu",
+    )
+
+    # BOOT: front switch → via → J2 pad 5 on back.
+    boot_via = (8.0, 38.0)
+    tracks += chain([sw1_boot, (sw1_boot[0], boot_via[1])], 0.25, "BOOT", "F.Cu")
+    vias.append(via(boot_via, "BOOT"))
+    tracks += chain([boot_via, (j2p[5][0], boot_via[1]), j2p[5]], 0.25, "BOOT", "B.Cu")
+
+    # MIC I2S: front headers → via → J1/J2 on back (west side, clear of ANT_* box).
+    mic_via_y = 36.0
+    tracks += chain([j3p[1], (j3p[1][0], mic_via_y)], 0.25, "I2S_SCK", "F.Cu")
+    vias.append(via((j3p[1][0], mic_via_y), "I2S_SCK"))
+    tracks += chain(
+        [(j3p[1][0], mic_via_y), (14.0, mic_via_y), (14.0, j1p[8][1]), j1p[8]],
+        0.25, "I2S_SCK", "B.Cu",
+    )
+    tracks += chain([j3p[2], (j3p[2][0], mic_via_y - 0.5)], 0.25, "I2S_WS", "F.Cu")
+    vias.append(via((j3p[2][0], mic_via_y - 0.5), "I2S_WS"))
+    tracks += chain(
+        [(j3p[2][0], mic_via_y - 0.5), (14.5, mic_via_y - 0.5), (14.5, j1p[7][1]), j1p[7]],
+        0.25, "I2S_WS", "B.Cu",
+    )
+    sd_via = (j4p[1][0], 44.5)
+    tracks += chain([j4p[1], sd_via], 0.25, "I2S_SD", "F.Cu")
+    vias.append(via(sd_via, "I2S_SD"))
+    tracks += chain([sd_via, (j2p[1][0], sd_via[1]), j2p[1]], 0.25, "I2S_SD", "B.Cu")
+
+    # +3V3 / GND: pours at pads; stitch planes.
+    vias += [
+        via(pt, "GND") for pt in [
+            (10.0, 25.0), (20.0, 20.0), (25.0, 35.0), (40.0, 35.0),
+            (45.0, 25.0), (35.5, 30.0), (17.0, 18.0), (8.0, 25.0),
+        ]
+    ]
+
     graphics = []
     graphics += rounded_rect(X0, Y0, X1, Y1, CORNER, "Edge.Cuts")
-    zones = [gnd_zone("F.Cu", "GND_F"), gnd_zone("B.Cu", "GND_B")]
+
+    graphics += rect((TFT_X0, TFT_Y0), (TFT_X1, TFT_Y1), "Dwgs.User")
+    graphics += rect((ESP_X0, ESP_Y0), (ESP_X1, ESP_Y1), "Dwgs.User")
+    graphics.append(circle(MIC_C, MIC_R, "Dwgs.User"))
+    graphics.append(text("ANT", (ANT_X0 + ANT_X1) / 2, ANT_Y0 + 1.2, layer="Dwgs.User", size=0.8))
+
+    for n, name in enumerate(
+        ["GND", "3V3", "SCK", "MOSI", "RST", "DC", "CS", "3V3"], start=1
+    ):
+        graphics.append(text(name, j6p[n][0], j6p[n][1] + 1.6, size=0.7, thick=0.12))
+    graphics.append(text("BOOT", sw1_boot[0] - 0.5, sw1_boot[1] - 3.0, size=0.8))
+    graphics.append(circle(MIC_C, MIC_R, "F.SilkS"))
+    graphics.append(text("fished", (X0 + X1) / 2, Y0 + 3.0, size=1.2, thick=0.15))
+
+    graphics.append(text("ESP32-C3", (ESP_X0 + ESP_X1) / 2, ESP_Y0 + 2.0, layer="B.SilkS", size=1.0))
+    for n, name in enumerate(["VIN", "GND", "SCL", "SDA"], start=1):
+        graphics.append(
+            text(name, j5p[n][0], j5p[n][1] + 2.2, layer="B.SilkS", size=0.7, thick=0.12)
+        )
+
+    zones = [gnd_zone("F.Cu", "GND_F"), gnd_zone("B.Cu", "GND_B"), keepout_zone()]
 
     source = OUT.read_text()
     header = header_through_setup(source)
