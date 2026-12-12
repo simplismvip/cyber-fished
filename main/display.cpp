@@ -53,32 +53,32 @@ void FlushSpan(int y0, int y1) {
     if (y0 >= y1 || s_panel == nullptr) {
         return;
     }
-#if BOARD_LCD_LITTLE_ENDIAN
-    esp_lcd_panel_draw_bitmap(s_panel, 0, y0, kScreenW, y1, s_fb + y0 * kScreenW);
-    WaitFlush();
-#else
-    static uint16_t* swap = nullptr;
+    // 统一走 DMA 条带：帧缓冲可放在非 DMA 的 internal/retention，HTTPS 后 DMA 区不够 115KB。
+    static uint16_t* strip = nullptr;
     constexpr int kRows = 16;
-    if (swap == nullptr) {
-        swap = static_cast<uint16_t*>(heap_caps_aligned_alloc(
+    if (strip == nullptr) {
+        strip = static_cast<uint16_t*>(heap_caps_aligned_alloc(
             4, kRows * kScreenW * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
     }
-    if (swap == nullptr) {
-        ESP_LOGE(kTag, "swap buffer alloc failed");
+    if (strip == nullptr) {
+        ESP_LOGE(kTag, "dma strip alloc failed");
         return;
     }
     for (int y = y0; y < y1; y += kRows) {
         const int n = (y + kRows > y1) ? (y1 - y) : kRows;
         const uint16_t* src = s_fb + y * kScreenW;
         const int count = n * kScreenW;
+#if BOARD_LCD_LITTLE_ENDIAN
+        std::memcpy(strip, src, static_cast<size_t>(count) * sizeof(uint16_t));
+#else
         for (int i = 0; i < count; ++i) {
             const uint16_t c = src[i];
-            swap[i] = static_cast<uint16_t>((c >> 8) | (c << 8));
+            strip[i] = static_cast<uint16_t>((c >> 8) | (c << 8));
         }
-        esp_lcd_panel_draw_bitmap(s_panel, 0, y, kScreenW, y + n, swap);
+#endif
+        esp_lcd_panel_draw_bitmap(s_panel, 0, y, kScreenW, y + n, strip);
         WaitFlush();
     }
-#endif
 }
 
 }  // namespace
@@ -89,6 +89,10 @@ bool display_init() {
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
     s_fb = static_cast<uint16_t*>(
         heap_caps_aligned_alloc(4, fb_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+    if (s_fb == nullptr) {
+        // DMA 区不够时退到普通 internal（含 retention），刷屏靠 DMA strip。
+        s_fb = static_cast<uint16_t*>(heap_caps_aligned_alloc(4, fb_bytes, MALLOC_CAP_INTERNAL));
+    }
     if (s_fb == nullptr) {
         ESP_LOGE(kTag, "framebuffer alloc failed (%u bytes)", static_cast<unsigned>(fb_bytes));
         return false;
