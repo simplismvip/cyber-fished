@@ -6,6 +6,7 @@ idf_component_register(
         "blit.cpp"
         "aht20.cpp"
         "wifi_time.cpp"
+        "wifi_provision.cpp"
         "button.cpp"
         "tank.cpp"
         "info_scene.cpp"
@@ -39,4 +40,6 @@ idf_component_register(
         esp_netif
         esp_event
         lwip
+        esp_http_client
+        esp_http_server
 )
