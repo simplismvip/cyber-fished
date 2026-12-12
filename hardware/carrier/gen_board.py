@@ -60,18 +60,20 @@ ESP_ROW_R = ESP_ROW_L + 15.24
 ESP_PIN1_Y = ESP_Y1 - 2.36   # USB end ≈ same offset as voices
 ESP_PIN8_Y = ESP_PIN1_Y - 7 * 2.54
 
-# MIC front-right, 2 rows 7.62 apart.
-MIC_C = (43.0, 43.0)
+# MIC front-right, 2 rows 7.62 apart. X is left of the earlier 43 mm
+# mark so the header courtyard clears MH4.
+MIC_C = (40.5, 43.0)
 MIC_R = 7.2
 MIC_X = MIC_C[0] - 2.54
 MIC_ROW_A = MIC_C[1] - 7.62 / 2.0
 MIC_ROW_B = MIC_C[1] + 7.62 / 2.0
 
-# AHT20 on back, bottom-left.
-AHT_X, AHT_Y = 8.0, 42.0
+# AHT20 on back, bottom-left, courtyard clear of the TFT header.
+AHT_X, AHT_Y = 4.5, 40.0
 
-# External BOOT switch front bottom-left.
-BOOT_XY = (6.0, 44.0)
+# External BOOT switch, top-left. The bottom edge is the TFT header,
+# AHT20, and MH3; this corner stays outside the antenna keepout.
+BOOT_XY = (6.7, 2.2)
 
 # M2 holes, 2.5 mm from edges.
 HOLE_R = 2.5
@@ -442,6 +444,132 @@ def keepout_zone():
     ]
 
 
+TRACK_W = 0.25
+VIA_R = 0.4
+VIA_HOLE_R = 0.2
+COPPER_GAP = 0.2
+HOLE_GAP = 0.25
+
+
+def _clamp(value, lo, hi):
+    return max(lo, min(hi, value))
+
+
+def _point_seg_dist(point, a, b):
+    ax, ay = a
+    bx, by = b
+    px, py = point
+    vx, vy = bx - ax, by - ay
+    length2 = vx * vx + vy * vy
+    if length2 < 1e-12:
+        return math.hypot(px - ax, py - ay)
+    t = _clamp(((px - ax) * vx + (py - ay) * vy) / length2, 0.0, 1.0)
+    return math.hypot(px - (ax + t * vx), py - (ay + t * vy))
+
+
+def _seg_seg_dist(a, b, c, d):
+    def orient(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def on_seg(p, q, r):
+        return (
+            min(p[0], q[0]) - 1e-6 <= r[0] <= max(p[0], q[0]) + 1e-6
+            and min(p[1], q[1]) - 1e-6 <= r[1] <= max(p[1], q[1]) + 1e-6
+        )
+
+    o1, o2 = orient(a, b, c), orient(a, b, d)
+    o3, o4 = orient(c, d, a), orient(c, d, b)
+    if o1 * o2 < 0 and o3 * o4 < 0:
+        return 0.0
+    if abs(o1) < 1e-6 and on_seg(a, b, c):
+        return 0.0
+    if abs(o2) < 1e-6 and on_seg(a, b, d):
+        return 0.0
+    if abs(o3) < 1e-6 and on_seg(c, d, a):
+        return 0.0
+    if abs(o4) < 1e-6 and on_seg(c, d, b):
+        return 0.0
+    return min(
+        _point_seg_dist(a, c, d),
+        _point_seg_dist(b, c, d),
+        _point_seg_dist(c, a, b),
+        _point_seg_dist(d, a, b),
+    )
+
+
+def _hits_keepout(a, b, margin):
+    x0, y0, x1, y1 = ANT_X0 - margin, ANT_Y0 - margin, ANT_X1 + margin, ANT_Y1 + margin
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    steps = max(1, int(length / 0.2))
+    for i in range(steps + 1):
+        t = i / steps
+        x = a[0] + (b[0] - a[0]) * t
+        y = a[1] + (b[1] - a[1]) * t
+        if x0 < x < x1 and y0 < y < y1:
+            return True
+    return False
+
+
+def check_routes(segs, via_pts, pads):
+    """Reject tracks that short, enter the antenna keepout, or break clearance."""
+    problems = []
+    half = TRACK_W / 2
+    for a, b, net, _layer in segs:
+        if _hits_keepout(a, b, half):
+            problems.append(f"keepout track {net} {a} -> {b}")
+        for pt in (a, b):
+            if not (0.65 <= pt[0] <= 49.35 and 0.65 <= pt[1] <= 49.35):
+                problems.append(f"edge track {net} at {pt}")
+    for pt, net in via_pts:
+        if _hits_keepout(pt, pt, VIA_R):
+            problems.append(f"keepout via {net} at {pt}")
+        if not (1.0 <= pt[0] <= 49.0 and 1.0 <= pt[1] <= 49.0):
+            problems.append(f"edge via {net} at {pt}")
+
+    for i, (a, b, net, layer) in enumerate(segs):
+        for c, d, other, other_layer in segs[i + 1:]:
+            if net == other or layer != other_layer:
+                continue
+            gap = _seg_seg_dist(a, b, c, d) - TRACK_W
+            if gap < COPPER_GAP - 1e-3:
+                problems.append(f"track gap {gap:.3f} {net}/{other} {layer}")
+        for pt, other in via_pts:
+            if net == other:
+                continue
+            gap = _point_seg_dist(pt, a, b) - half - VIA_R
+            if gap < COPPER_GAP - 1e-3:
+                problems.append(f"track/via gap {gap:.3f} {net}/{other}")
+        for pt, other, copper_r, _hole_r in pads:
+            if net == other:
+                continue
+            gap = _point_seg_dist(pt, a, b) - half - copper_r
+            if gap < COPPER_GAP - 1e-3:
+                problems.append(f"track/pad gap {gap:.3f} {net}/{other} at {pt}")
+
+    for i, (pt, net) in enumerate(via_pts):
+        for other_pt, other in via_pts[i + 1:]:
+            if net == other:
+                continue
+            gap = math.hypot(pt[0] - other_pt[0], pt[1] - other_pt[1]) - 2 * VIA_R
+            if gap < COPPER_GAP - 1e-3:
+                problems.append(f"via/via gap {gap:.3f} {net}/{other}")
+            hole_gap = math.hypot(pt[0] - other_pt[0], pt[1] - other_pt[1]) - 2 * VIA_HOLE_R
+            if hole_gap < HOLE_GAP - 1e-3:
+                problems.append(f"via hole gap {hole_gap:.3f} {net}/{other}")
+        for pad_pt, other, copper_r, hole_r in pads:
+            if net == other:
+                continue
+            dist = math.hypot(pt[0] - pad_pt[0], pt[1] - pad_pt[1])
+            if dist - VIA_R - copper_r < COPPER_GAP - 1e-3:
+                problems.append(f"via/pad gap {dist - VIA_R - copper_r:.3f} {net}/{other} at {pad_pt}")
+            if dist - VIA_HOLE_R - hole_r < HOLE_GAP - 1e-3:
+                problems.append(f"via/hole gap {dist - VIA_HOLE_R - hole_r:.3f} {net}/{other} at {pad_pt}")
+
+    if problems:
+        preview = "\n".join(problems[:40])
+        raise SystemExit(f"{len(problems)} route clearance problems\n{preview}")
+
+
 def main():
     j1 = ((ESP_ROW_L, ESP_PIN1_Y), 180)
     j2 = ((ESP_ROW_R, ESP_PIN1_Y), 180)
@@ -539,71 +667,168 @@ def main():
     j4p = {n: p(j4, pin(n)) for n in range(1, 4)}
     j5p = {n: p(j5, pin(n)) for n in range(1, 5)}
     sw1_boot = pad_xy(BOOT_XY, 0, (0.0, 0.0))
+    sw1_p1b = pad_xy(BOOT_XY, 0, (6.5, 0.0))
+    sw1_p2a = pad_xy(BOOT_XY, 0, (0.0, 4.5))
+    sw1_p2b = pad_xy(BOOT_XY, 0, (6.5, 4.5))
 
     tracks = []
     vias = []
+    segs = []
+    via_pts = []
 
-    # TFT (J6) → ESP headers on back: short front stubs, one via each, direct back links.
-    tft_via_y = 37.5
-    spi_lcd = [
-        (3, j1p[4], "SPI_SCK"),
-        (4, j2p[2], "SPI_MOSI"),
-        (5, j1p[5], "LCD_RST"),
-        (6, j2p[6], "LCD_DC"),
-        (7, j2p[3], "LCD_CS"),
-    ]
-    for j6_n, esp_pt, net in spi_lcd:
-        fp = j6p[j6_n]
-        vp = (fp[0], tft_via_y)
-        tracks += chain([fp, vp], 0.25, net, "F.Cu")
-        vias.append(via(vp, net))
-        if abs(esp_pt[0] - fp[0]) < 0.01:
-            tracks += chain([vp, esp_pt], 0.25, net, "B.Cu")
-        else:
-            tracks += chain([vp, (esp_pt[0], tft_via_y), esp_pt], 0.25, net, "B.Cu")
+    def add_route(pts, net, layer):
+        tracks.extend(chain(pts, TRACK_W, net, layer))
+        for a, b in zip(pts, pts[1:]):
+            if abs(a[0] - b[0]) < 1e-6 and abs(a[1] - b[1]) < 1e-6:
+                continue
+            segs.append((a, b, net, layer))
 
-    # I2C on back, routed outside the antenna keepout (x > ANT_X1).
-    tracks += chain(
-        [j5p[3], (33.2, j5p[3][1]), (33.2, j2p[8][1]), j2p[8]],
-        0.25, "I2C_SCL", "B.Cu",
-    )
-    tracks += chain(
-        [j5p[4], (34.7, j5p[4][1]), (34.7, j2p[7][1]), j2p[7]],
-        0.25, "I2C_SDA", "B.Cu",
-    )
+    def add_via(pt, net):
+        vias.append(via(pt, net))
+        via_pts.append((pt, net))
 
-    # BOOT: front switch → via → J2 pad 5 on back.
-    boot_via = (8.0, 38.0)
-    tracks += chain([sw1_boot, (sw1_boot[0], boot_via[1])], 0.25, "BOOT", "F.Cu")
-    vias.append(via(boot_via, "BOOT"))
-    tracks += chain([boot_via, (j2p[5][0], boot_via[1]), j2p[5]], 0.25, "BOOT", "B.Cu")
+    # Escape J6 on the front, run the bus on the back, and drop to each ESP
+    # pad on the front so the vertical lanes do not cut through the headers.
+    add_route([j6p[3], (j6p[3][0], 36.8)], "SPI_SCK", "F.Cu")
+    add_via((j6p[3][0], 36.8), "SPI_SCK")
+    add_route([(j6p[3][0], 36.8), (11.0, 36.8)], "SPI_SCK", "B.Cu")
+    add_via((11.0, 36.8), "SPI_SCK")
+    add_route([(11.0, 36.8), (11.0, j1p[4][1])], "SPI_SCK", "F.Cu")
+    add_via((11.0, j1p[4][1]), "SPI_SCK")
+    add_route([(11.0, j1p[4][1]), j1p[4]], "SPI_SCK", "B.Cu")
 
-    # MIC I2S: front headers → via → J1/J2 on back (west side, clear of ANT_* box).
-    mic_via_y = 36.0
-    tracks += chain([j3p[1], (j3p[1][0], mic_via_y)], 0.25, "I2S_SCK", "F.Cu")
-    vias.append(via((j3p[1][0], mic_via_y), "I2S_SCK"))
-    tracks += chain(
-        [(j3p[1][0], mic_via_y), (14.0, mic_via_y), (14.0, j1p[8][1]), j1p[8]],
-        0.25, "I2S_SCK", "B.Cu",
-    )
-    tracks += chain([j3p[2], (j3p[2][0], mic_via_y - 0.5)], 0.25, "I2S_WS", "F.Cu")
-    vias.append(via((j3p[2][0], mic_via_y - 0.5), "I2S_WS"))
-    tracks += chain(
-        [(j3p[2][0], mic_via_y - 0.5), (14.5, mic_via_y - 0.5), (14.5, j1p[7][1]), j1p[7]],
-        0.25, "I2S_WS", "B.Cu",
-    )
-    sd_via = (j4p[1][0], 44.5)
-    tracks += chain([j4p[1], sd_via], 0.25, "I2S_SD", "F.Cu")
-    vias.append(via(sd_via, "I2S_SD"))
-    tracks += chain([sd_via, (j2p[1][0], sd_via[1]), j2p[1]], 0.25, "I2S_SD", "B.Cu")
+    add_route([j6p[5], (j6p[5][0], 34.8)], "LCD_RST", "F.Cu")
+    add_via((j6p[5][0], 34.8), "LCD_RST")
+    add_route([(j6p[5][0], 34.8), (12.6, 34.8)], "LCD_RST", "B.Cu")
+    add_via((12.6, 34.8), "LCD_RST")
+    add_route([(12.6, 34.8), (12.6, j1p[5][1])], "LCD_RST", "F.Cu")
+    add_via((12.6, j1p[5][1]), "LCD_RST")
+    add_route([(12.6, j1p[5][1]), j1p[5]], "LCD_RST", "B.Cu")
 
-    # +3V3 / GND: pours at pads; stitch planes.
-    vias += [
-        via(pt, "GND") for pt in [
-            (10.0, 25.0), (20.0, 20.0), (25.0, 35.0), (40.0, 35.0),
-            (45.0, 25.0), (35.5, 30.0), (17.0, 18.0), (8.0, 25.0),
-        ]
-    ]
+    add_route([j6p[4], (j6p[4][0], 35.8)], "SPI_MOSI", "F.Cu")
+    add_via((j6p[4][0], 35.8), "SPI_MOSI")
+    add_route([(j6p[4][0], 35.8), (35.0, 35.8)], "SPI_MOSI", "B.Cu")
+    add_via((35.0, 35.8), "SPI_MOSI")
+    add_route([(35.0, 35.8), (35.0, j2p[2][1])], "SPI_MOSI", "F.Cu")
+    add_via((35.0, j2p[2][1]), "SPI_MOSI")
+    add_route([(35.0, j2p[2][1]), j2p[2]], "SPI_MOSI", "B.Cu")
+
+    add_route([j6p[7], (j6p[7][0], 32.8)], "LCD_CS", "F.Cu")
+    add_via((j6p[7][0], 32.8), "LCD_CS")
+    add_route([(j6p[7][0], 32.8), (36.4, 32.8)], "LCD_CS", "B.Cu")
+    add_via((36.4, 32.8), "LCD_CS")
+    add_route([(36.4, 32.8), (36.4, j2p[3][1])], "LCD_CS", "F.Cu")
+    add_via((36.4, j2p[3][1]), "LCD_CS")
+    add_route([(36.4, j2p[3][1]), j2p[3]], "LCD_CS", "B.Cu")
+
+    add_route([j6p[6], (j6p[6][0], 33.8)], "LCD_DC", "F.Cu")
+    add_via((j6p[6][0], 33.8), "LCD_DC")
+    add_route([(j6p[6][0], 33.8), (37.8, 33.8)], "LCD_DC", "B.Cu")
+    add_via((37.8, 33.8), "LCD_DC")
+    add_route([(37.8, 33.8), (37.8, j2p[6][1])], "LCD_DC", "F.Cu")
+    add_via((37.8, j2p[6][1]), "LCD_DC")
+    add_route([(37.8, j2p[6][1]), j2p[6]], "LCD_DC", "B.Cu")
+
+    # I2S escapes the MIC header on opposite sides of the pins so the two
+    # nets do not cross, then drops just west of J1, clear of the switch.
+    add_route([j3p[1], (j3p[1][0], 37.75), (16.15, 37.75)], "I2S_SCK", "B.Cu")
+    add_via((16.15, 37.75), "I2S_SCK")
+    add_route([(16.15, 37.75), (16.15, j1p[8][1])], "I2S_SCK", "F.Cu")
+    add_via((16.15, j1p[8][1]), "I2S_SCK")
+    add_route([(16.15, j1p[8][1]), j1p[8]], "I2S_SCK", "B.Cu")
+
+    # WS crosses the TFT pin gap (between J6 pins 1 and 2) before dropping
+    # beside J1, so it never runs down the MIC/TFT pad columns.
+    add_route([j3p[2], (j3p[2][0], 40.8), (17.38, 40.8)], "I2S_WS", "B.Cu")
+    add_via((17.38, 40.8), "I2S_WS")
+    add_route([(17.38, 40.8), (17.38, 27.0)], "I2S_WS", "F.Cu")
+    add_via((17.38, 27.0), "I2S_WS")
+    add_route([(17.38, 27.0), (15.35, 27.0)], "I2S_WS", "B.Cu")
+    add_via((15.35, 27.0), "I2S_WS")
+    add_route([(15.35, 27.0), (15.35, j1p[7][1])], "I2S_WS", "F.Cu")
+    add_via((15.35, j1p[7][1]), "I2S_WS")
+    add_route([(15.35, j1p[7][1]), j1p[7]], "I2S_WS", "B.Cu")
+
+    # I2S_SD stays right of the TFT header so it does not thread the J6 pins.
+    add_route([j4p[1], (j4p[1][0], 45.0), (44.8, 45.0)], "I2S_SD", "B.Cu")
+    add_via((44.8, 45.0), "I2S_SD")
+    add_route([(44.8, 45.0), (44.8, j2p[1][1])], "I2S_SD", "F.Cu")
+    add_via((44.8, j2p[1][1]), "I2S_SD")
+    add_route([(44.8, j2p[1][1]), j2p[1]], "I2S_SD", "B.Cu")
+
+    # I2C leaves AHT20 south of the pins, then climbs the right edge outside
+    # the antenna keepout and the MIC header.
+    add_route([j5p[3], (j5p[3][0], 42.8), (45.6, 42.8)], "I2C_SCL", "B.Cu")
+    add_via((45.6, 42.8), "I2C_SCL")
+    add_route([(45.6, 42.8), (45.6, j2p[8][1])], "I2C_SCL", "F.Cu")
+    add_via((45.6, j2p[8][1]), "I2C_SCL")
+    add_route([(45.6, j2p[8][1]), j2p[8]], "I2C_SCL", "B.Cu")
+
+    add_route([j5p[4], (j5p[4][0], 41.9), (46.8, 41.9)], "I2C_SDA", "B.Cu")
+    add_via((46.8, 41.9), "I2C_SDA")
+    add_route([(46.8, 41.9), (46.8, j2p[7][1])], "I2C_SDA", "F.Cu")
+    add_via((46.8, j2p[7][1]), "I2C_SDA")
+    add_route([(46.8, j2p[7][1]), j2p[7]], "I2C_SDA", "B.Cu")
+
+    # BOOT: tie both switch terminals, drop below the antenna keepout, then
+    # cross between J1/J2 pins 6 and 7.
+    boot_cross_y = (j1p[6][1] + j1p[7][1]) / 2
+    add_route([sw1_boot, sw1_p1b, (14.55, sw1_boot[1]), (14.55, boot_cross_y)], "BOOT", "F.Cu")
+    add_via((14.55, boot_cross_y), "BOOT")
+    add_route([(14.55, boot_cross_y), (39.2, boot_cross_y)], "BOOT", "B.Cu")
+    add_via((39.2, boot_cross_y), "BOOT")
+    add_route([(39.2, boot_cross_y), (39.2, j2p[5][1])], "BOOT", "F.Cu")
+    add_via((39.2, j2p[5][1]), "BOOT")
+    add_route([(39.2, j2p[5][1]), j2p[5]], "BOOT", "B.Cu")
+    add_route([sw1_p2a, sw1_p2b], "GND", "F.Cu")
+
+    # +3V3: front rail under the TFT header, back bone to AHT20, front lane
+    # at the left edge into J1 pin 3.
+    add_route([j6p[2], (j6p[2][0], 41.3), (j6p[8][0], 41.3), j6p[8]], "+3V3", "F.Cu")
+    add_route([j4p[2], (j4p[2][0], 44.2), (j6p[8][0], 44.2), (j6p[8][0], 41.3)], "+3V3", "F.Cu")
+    add_route([j5p[1], (j5p[1][0], 44.2), (j6p[2][0], 44.2)], "+3V3", "B.Cu")
+    add_via((j6p[2][0], 44.2), "+3V3")
+    add_route([(j6p[2][0], 44.2), (j6p[2][0], 41.3)], "+3V3", "F.Cu")
+    add_route([(j6p[2][0], 44.2), (2.9, 44.2)], "+3V3", "B.Cu")
+    add_via((2.9, 44.2), "+3V3")
+    add_route([(2.9, 44.2), (2.9, j1p[3][1])], "+3V3", "F.Cu")
+    add_via((2.9, j1p[3][1]), "+3V3")
+    add_route([(2.9, j1p[3][1]), j1p[3]], "+3V3", "B.Cu")
+
+    for pt in ((24.0, 28.0), (27.0, 18.0), (8.0, 22.0), (42.0, 28.0), (30.0, 26.0)):
+        add_via(pt, "GND")
+
+    pads = []
+    for n, pt in j1p.items():
+        pads.append((pt, {
+            2: "GND", 3: "+3V3", 4: "SPI_SCK", 5: "LCD_RST", 7: "I2S_WS", 8: "I2S_SCK",
+        }.get(n, f"unconnected-(J1-Pin_{n}-Pad{n})"), 0.85, 0.5))
+    for n, pt in j2p.items():
+        pads.append((pt, {
+            1: "I2S_SD", 2: "SPI_MOSI", 3: "LCD_CS", 5: "BOOT", 6: "LCD_DC",
+            7: "I2C_SDA", 8: "I2C_SCL",
+        }.get(n, f"unconnected-(J2-Pin_{n}-Pad{n})"), 0.85, 0.5))
+    for n, pt in j6p.items():
+        pads.append((pt, {
+            1: "GND", 2: "+3V3", 3: "SPI_SCK", 4: "SPI_MOSI", 5: "LCD_RST",
+            6: "LCD_DC", 7: "LCD_CS", 8: "+3V3",
+        }[n], 0.85, 0.5))
+    for n, pt, net in (
+        (1, j3p[1], "I2S_SCK"), (2, j3p[2], "I2S_WS"), (3, j3p[3], "GND"),
+        (1, j4p[1], "I2S_SD"), (2, j4p[2], "+3V3"), (3, j4p[3], "GND"),
+    ):
+        pads.append((pt, net, 0.85, 0.5))
+    for n, pt, net in (
+        (1, j5p[1], "+3V3"), (2, j5p[2], "GND"), (3, j5p[3], "I2C_SCL"), (4, j5p[4], "I2C_SDA"),
+    ):
+        pads.append((pt, net, 0.85, 0.5))
+    pads.append((sw1_boot, "BOOT", 1.0, 0.55))
+    pads.append((sw1_p1b, "BOOT", 1.0, 0.55))
+    pads.append((sw1_p2a, "GND", 1.0, 0.55))
+    pads.append((sw1_p2b, "GND", 1.0, 0.55))
+    for hx, hy in HOLES:
+        pads.append(((hx, hy), "", 1.1, 1.1))
+    check_routes(segs, via_pts, pads)
 
     graphics = []
     graphics += rounded_rect(X0, Y0, X1, Y1, CORNER, "Edge.Cuts")
@@ -617,7 +842,7 @@ def main():
         ["GND", "3V3", "SCK", "MOSI", "RST", "DC", "CS", "3V3"], start=1
     ):
         graphics.append(text(name, j6p[n][0], j6p[n][1] + 1.6, size=0.7, thick=0.12))
-    graphics.append(text("BOOT", sw1_boot[0] - 0.5, sw1_boot[1] - 3.0, size=0.8))
+    graphics.append(text("BOOT", 16.2, 3.4, size=0.8))
     graphics.append(circle(MIC_C, MIC_R, "F.SilkS"))
     graphics.append(text("fished", (X0 + X1) / 2, Y0 + 3.0, size=1.2, thick=0.15))
 
