@@ -10,6 +10,8 @@
 #include "count_scene.hpp"
 #include "photo_scene.hpp"
 #include "provision_scene.hpp"
+#include "status_led.hpp"
+#include "wifi_provision.hpp"
 #include "flame_scene.hpp"
 #include "firefly_scene.hpp"
 #include "heart_scene.hpp"
@@ -21,6 +23,7 @@
 #include "tree_scene.hpp"
 #include "wifi_time.hpp"
 
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <nvs.h>
@@ -32,6 +35,50 @@
 namespace {
 
 constexpr const char* kTag = "app";
+// 临时巡检：上电自动轮切场景并打帧率；测完改 0 再烧正式固件。
+#define SCENE_BENCH 0
+constexpr uint8_t kSceneCount = 17;
+
+const char* SceneName(uint8_t scene) {
+    switch (scene) {
+        case 0:
+            return "tank";
+        case 1:
+            return "info";
+        case 2:
+            return "tree";
+        case 3:
+            return "bars";
+        case 4:
+            return "flame";
+        case 5:
+            return "solar";
+        case 6:
+            return "firework";
+        case 7:
+            return "firefly";
+        case 8:
+            return "moon";
+        case 9:
+            return "rose";
+        case 10:
+            return "petal";
+        case 11:
+            return "clock";
+        case 12:
+            return "heart";
+        case 13:
+            return "year";
+        case 14:
+            return "birth";
+        case 15:
+            return "photo";
+        case 16:
+            return "provision";
+        default:
+            return "?";
+    }
+}
 
 uint8_t LoadScene() {
     nvs_handle_t handle = 0;
@@ -40,7 +87,7 @@ uint8_t LoadScene() {
         nvs_get_u8(handle, "scene", &scene);
         nvs_close(handle);
     }
-    return scene > 16 ? 0 : scene;
+    return scene >= kSceneCount ? 0 : scene;
 }
 
 void SaveScene(uint8_t scene) {
@@ -73,14 +120,38 @@ extern "C" void app_main(void) {
     assets_init();
     aht20_init();
     button_init();
+    status_led_init();
     tank_init();
 
+#if SCENE_BENCH
+    uint8_t scene = 0;
+    ESP_LOGW(kTag, "SCENE_BENCH on: auto-cycle %u scenes", static_cast<unsigned>(kSceneCount));
+#else
     uint8_t scene = LoadScene();
+    ESP_LOGI(kTag, "boot scene %s (%u)", SceneName(scene), static_cast<unsigned>(scene));
+#endif
     bool entered = true;
     // 帧缓冲先分配，再开 Wi-Fi，避免堆被协议栈切碎。
     wifi_start();
+#if !SCENE_BENCH
+    // 尚无凭证时自动开 SoftAP，避免手机连到已关闭的缓存热点。
+    if (!wifi_has_credentials()) {
+        scene = 16;
+        SaveScene(scene);
+        wifi_provision_start();
+        ESP_LOGW(kTag, "无 Wi-Fi 凭证，已开 SoftAP，请连接后打开 192.168.4.1");
+    }
+#endif
 
     int64_t last = esp_timer_get_time();
+#if SCENE_BENCH
+    int64_t bench_scene_at = last;
+    int64_t fps_window_at = last;
+    int fps_frames = 0;
+    int fps_max_ms = 0;
+    int fps_sum_ms = 0;
+    bool bench_done = false;
+#endif
     while (true) {
         const int64_t frame_start = esp_timer_get_time();
         float dt = static_cast<float>(frame_start - last) / 1000000.0f;
@@ -90,53 +161,62 @@ extern "C" void app_main(void) {
         }
 
         aht20_poll();
-        const ButtonEvent ev = button_poll();
+        if (scene != 15 && photo_waiting()) {
+            photo_cancel();
+        }
+        {
+            const ProvState prov = wifi_provision_state();
+            if (scene == 15 && photo_waiting()) {
+                status_led_set(LedPattern::Photo);
+            } else if (prov == ProvState::Portal || prov == ProvState::Saving ||
+                       prov == ProvState::Rebooting) {
+                status_led_set(LedPattern::Provision);
+            } else {
+                status_led_set(LedPattern::Off);
+            }
+            status_led_poll();
+        }
+        ButtonEvent ev = button_poll();
+#if SCENE_BENCH
+        if (!bench_done && frame_start - bench_scene_at >= 6000000) {
+            ev = ButtonEvent::Short;
+            bench_scene_at = frame_start;
+        }
+#endif
         if (ev == ButtonEvent::Short) {
             if (scene == 15 && photo_waiting()) {
                 photo_cancel();
             }
+#if SCENE_BENCH
+            if (fps_frames > 0) {
+                const float secs =
+                    static_cast<float>(frame_start - fps_window_at) / 1000000.0f;
+                const float fps = secs > 0 ? fps_frames / secs : 0;
+                ESP_LOGI(kTag, "bench %s: %.1f fps, avg %dms, max %dms, free %u",
+                         SceneName(scene), fps, fps_sum_ms / fps_frames, fps_max_ms,
+                         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+                fps_frames = 0;
+                fps_max_ms = 0;
+                fps_sum_ms = 0;
+                fps_window_at = frame_start;
+            }
+            if (scene + 1 >= kSceneCount) {
+                bench_done = true;
+                ESP_LOGW(kTag, "SCENE_BENCH done");
+            }
+            scene = static_cast<uint8_t>((scene + 1) % kSceneCount);
+            entered = true;
+            ESP_LOGI(kTag, "scene %s", SceneName(scene));
+#else
             if (scene == 16 && provision_handle_short()) {
                 entered = true;
             } else {
-                scene = static_cast<uint8_t>((scene + 1) % 17);
+                scene = static_cast<uint8_t>((scene + 1) % kSceneCount);
                 SaveScene(scene);
                 entered = true;
-                const char* name = "tank";
-                if (scene == 1) {
-                    name = "info";
-                } else if (scene == 2) {
-                    name = "tree";
-                } else if (scene == 3) {
-                    name = "bars";
-                } else if (scene == 4) {
-                    name = "flame";
-                } else if (scene == 5) {
-                    name = "solar";
-                } else if (scene == 6) {
-                    name = "firework";
-                } else if (scene == 7) {
-                    name = "firefly";
-                } else if (scene == 8) {
-                    name = "moon";
-                } else if (scene == 9) {
-                    name = "rose";
-                } else if (scene == 10) {
-                    name = "petal";
-                } else if (scene == 11) {
-                    name = "clock";
-                } else if (scene == 12) {
-                    name = "heart";
-                } else if (scene == 13) {
-                    name = "year";
-                } else if (scene == 14) {
-                    name = "birth";
-                } else if (scene == 15) {
-                    name = "photo";
-                } else if (scene == 16) {
-                    name = "provision";
-                }
-                ESP_LOGI(kTag, "scene %s", name);
+                ESP_LOGI(kTag, "scene %s", SceneName(scene));
             }
+#endif
         } else if (ev == ButtonEvent::Long && scene == 0) {
             tank_feed();
         } else if (ev == ButtonEvent::Long && scene == 15) {
@@ -184,6 +264,25 @@ extern "C" void app_main(void) {
         entered = false;
 
         const int spent_ms = static_cast<int>((esp_timer_get_time() - frame_start) / 1000);
+#if SCENE_BENCH
+        ++fps_frames;
+        fps_sum_ms += spent_ms;
+        if (spent_ms > fps_max_ms) {
+            fps_max_ms = spent_ms;
+        }
+        if (frame_start - fps_window_at >= 2000000) {
+            const float secs =
+                static_cast<float>(frame_start - fps_window_at) / 1000000.0f;
+            const float fps = secs > 0 ? fps_frames / secs : 0;
+            ESP_LOGI(kTag, "bench %s: %.1f fps, avg %dms, max %dms, free %u",
+                     SceneName(scene), fps, fps_frames ? fps_sum_ms / fps_frames : 0, fps_max_ms,
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+            fps_frames = 0;
+            fps_max_ms = 0;
+            fps_sum_ms = 0;
+            fps_window_at = frame_start;
+        }
+#endif
         int remain = 50 - spent_ms;
         if (remain < 1) {
             remain = 1;

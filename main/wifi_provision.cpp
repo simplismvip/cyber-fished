@@ -235,7 +235,8 @@ bool wifi_provision_start() {
     wifi_config_t ap_cfg = {};
     snprintf(reinterpret_cast<char*>(ap_cfg.ap.ssid), sizeof(ap_cfg.ap.ssid), "%s", s_ap_ssid);
     ap_cfg.ap.ssid_len = static_cast<uint8_t>(strlen(s_ap_ssid));
-    ap_cfg.ap.channel = 1;
+    ap_cfg.ap.password[0] = '\0';
+    ap_cfg.ap.channel = 6;
     ap_cfg.ap.max_connection = 4;
     ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
     ap_cfg.ap.pmf_cfg.required = false;
@@ -262,7 +263,7 @@ bool wifi_provision_start() {
     }
 
     s_state = ProvState::Portal;
-    ESP_LOGI(kTag, "portal up ssid=%s", s_ap_ssid);
+    ESP_LOGI(kTag, "portal up ssid=%s (open)", s_ap_ssid);
     return true;
 }
 

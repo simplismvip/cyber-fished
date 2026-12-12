@@ -7,13 +7,27 @@
 namespace {
 
 constexpr int kCount = 12;
+constexpr int kRy = 11;
 
-constexpr uint8_t kPal[4][3] = {
-    {255, 170, 196},
-    {255, 228, 236},
-    {255, 206, 148},
-    {255, 132, 168},
+constexpr uint16_t kPal[] = {
+    Rgb565(255, 170, 196),
+    Rgb565(255, 228, 236),
+    Rgb565(255, 206, 148),
+    Rgb565(255, 132, 168),
 };
+
+constexpr uint16_t kHi[] = {
+    Rgb565(255, 212, 226),
+    Rgb565(255, 242, 246),
+    Rgb565(255, 230, 200),
+    Rgb565(255, 194, 212),
+};
+
+// half(ly) = 2.2 + 3.4 * sin(((ly/kRy)+1)*0.5 * pi)，定点 8.8
+int16_t s_half88[kRy * 2 + 1];
+// 1/half^2，定点 16.16，供椭圆判定
+int32_t s_inv_half2[kRy * 2 + 1];
+bool s_lut_ready = false;
 
 struct Petal {
     float home;
@@ -48,6 +62,20 @@ void Reset(Petal& petal, bool from_top) {
     petal.tint = static_cast<uint8_t>(Rnd() % 4);
 }
 
+void BuildLut() {
+    for (int ly = -kRy; ly <= kRy; ++ly) {
+        const float along = (static_cast<float>(ly) / kRy + 1.0f) * 0.5f;
+        float half = 2.2f + 3.4f * std::sin(along * 3.14159f);
+        if (half < 0.4f) {
+            half = 0.4f;
+        }
+        const int idx = ly + kRy;
+        s_half88[idx] = static_cast<int16_t>(half * 256.0f + 0.5f);
+        s_inv_half2[idx] = static_cast<int32_t>((65536.0f) / (half * half) + 0.5f);
+    }
+    s_lut_ready = true;
+}
+
 void Plot(int x, int y, uint16_t color) {
     if (static_cast<unsigned>(x) >= kScreenW || static_cast<unsigned>(y) >= kScreenH) {
         return;
@@ -55,40 +83,43 @@ void Plot(int x, int y, uint16_t color) {
     display_fb()[y * kScreenW + x] = color;
 }
 
+// 与旧版同形：局部椭圆叶 + 高光；改为局部扫描 + 查表，避免逐像素 sin/除法。
 void DrawPetal(float cx, float cy, float ang, int tint) {
-    const float c = std::cos(ang);
-    const float s = std::sin(ang);
-    const uint8_t* col = kPal[tint];
-    constexpr int kRy = 11;
+    const int c = static_cast<int>(std::cos(ang) * 256.0f);
+    const int s = static_cast<int>(std::sin(ang) * 256.0f);
+    const uint16_t color = kPal[tint];
+    const uint16_t hi = kHi[tint];
     const int ix = static_cast<int>(cx);
     const int iy = static_cast<int>(cy);
-    for (int dy = -kRy; dy <= kRy; ++dy) {
-        for (int dx = -8; dx <= 8; ++dx) {
-            const float lx = dx * c + dy * s;
-            const float ly = -dx * s + dy * c;
-            const float along = (ly / kRy + 1.0f) * 0.5f;
-            const float half = 2.2f + 3.4f * std::sin(along * 3.14159f);
-            if (half < 0.4f) {
+    constexpr int32_t kInvRy2 = 65536 / (kRy * kRy);  // 16.16
+
+    for (int ly = -kRy; ly <= kRy; ++ly) {
+        const int idx = ly + kRy;
+        const int half88 = s_half88[idx];
+        if (half88 < 102) {  // < 0.4
+            continue;
+        }
+        const int ihalf = (half88 + 255) >> 8;
+        const int32_t inv_h2 = s_inv_half2[idx];
+        const int32_t ly_term = (ly * ly) * kInvRy2;  // 16.16
+        for (int lx = -ihalf; lx <= ihalf; ++lx) {
+            // e = lx^2/half^2 + ly^2/kRy^2  （16.16）
+            const int32_t e = ((lx * lx) * inv_h2) + ly_term;
+            if (e > 65536) {
                 continue;
             }
-            const float e = (lx * lx) / (half * half) + (ly * ly) / (kRy * kRy);
-            if (e > 1.0f) {
-                continue;
-            }
-            int r = col[0];
-            int g = col[1];
-            int b = col[2];
-            if (e < 0.28f && along > 0.35f) {
-                r = (r + 255) / 2;
-                g = (g + 255) / 2;
-                b = (b + 255) / 2;
-            }
-            Plot(ix + dx, iy + dy, Rgb565(static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b)));
+            const int dx = (lx * c - ly * s) >> 8;
+            const int dy = (lx * s + ly * c) >> 8;
+            const bool highlight = (e < 18350 && ly > static_cast<int>(-0.3f * kRy));  // e<0.28, along>0.35
+            Plot(ix + dx, iy + dy, highlight ? hi : color);
         }
     }
 }
 
 void Init() {
+    if (!s_lut_ready) {
+        BuildLut();
+    }
     for (Petal& petal : s_petals) {
         Reset(petal, false);
     }

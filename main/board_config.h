@@ -13,7 +13,9 @@
 // 温湿度 AHT20
 //   SDA  GPIO20
 //   SCL  GPIO21
-// 不要占用 GPIO8：板载灯，也是启动配置脚。
+// 板载 LED：GPIO8（兼启动配置脚；应用里晚一点再改成输出即可）
+#define BOARD_LED_GPIO 8
+#define BOARD_LED_ACTIVE_LEVEL 0  // SuperMini 常见低电平点亮
 
 #define BOARD_LCD_SCK 4
 #define BOARD_LCD_MOSI 6

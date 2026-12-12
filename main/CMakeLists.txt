@@ -8,6 +8,7 @@ idf_component_register(
         "wifi_time.cpp"
         "wifi_provision.cpp"
         "button.cpp"
+        "status_led.cpp"
         "tank.cpp"
         "info_scene.cpp"
         "tree_scene.cpp"
@@ -43,4 +44,5 @@ idf_component_register(
         lwip
         esp_http_client
         esp_http_server
+        mbedtls
 )

@@ -6,6 +6,7 @@
 #include "wifi_config.h"
 #include "wifi_time.hpp"
 
+#include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_log.h>
 #include <esp_mac.h>
@@ -188,6 +189,7 @@ bool HttpExchange(const char* url, esp_http_client_method_t method, const char* 
     cfg.timeout_ms = 8000;
     cfg.event_handler = OnHttp;
     cfg.user_data = buf;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) {
         return false;
@@ -281,7 +283,7 @@ void TransferTask(void*) {
     std::snprintf(s_code, sizeof(s_code), "%s", code);
     s_mode = Mode::Wait;
     s_wait_until = esp_timer_get_time() + kSessionUs;
-    ESP_LOGI(kTag, "session code %s", code);
+    ESP_LOGW(kTag, "session code %s", code);
 
     bool got = false;
     while (!s_cancel.load() && esp_timer_get_time() < s_wait_until) {
@@ -294,11 +296,20 @@ void TransferTask(void*) {
         status = 0;
         if (!HttpExchange(url, HTTP_METHOD_GET, nullptr, &buf, &status) || status < 200 ||
             status >= 300) {
+            ESP_LOGW(kTag, "poll http %d", status);
             continue;
         }
         scratch[buf.len] = 0;
         char st[16] = {};
         ExtractJsonString(reinterpret_cast<char*>(scratch), "status", st, sizeof(st));
+        ESP_LOGW(kTag, "code %s poll status=%s http=%d len=%d", code, st[0] ? st : "?", status,
+                 buf.len);
+        // 服务端已结束会话时别空转
+        if (std::strcmp(st, "offline") == 0 ||
+            std::strstr(reinterpret_cast<char*>(scratch), "会话结束") != nullptr) {
+            ESP_LOGE(kTag, "session gone on server");
+            break;
+        }
         if (std::strcmp(st, "ready") != 0 && std::strstr(reinterpret_cast<char*>(scratch),
                                                          "\"has_image\":true") == nullptr &&
             std::strstr(reinterpret_cast<char*>(scratch), "\"has_image\": true") == nullptr) {
@@ -308,12 +319,14 @@ void TransferTask(void*) {
         buf.len = 0;
         std::snprintf(url, sizeof(url), "%s/api/tools/photo/device/session/%s/image", FISH_PHOTO_SERVER, code);
         status = 0;
+        ESP_LOGW(kTag, "fetching image…");
         if (!HttpExchange(url, HTTP_METHOD_GET, nullptr, &buf, &status) || status != 200) {
+            ESP_LOGW(kTag, "image http %d len=%d", status, buf.len);
             continue;
         }
         if (ParsePh24(scratch, buf.len)) {
             got = true;
-            ESP_LOGI(kTag, "image ok %d bytes", buf.len);
+            ESP_LOGW(kTag, "image ok %d bytes", buf.len);
             break;
         }
         ESP_LOGW(kTag, "bad image %d", buf.len);
@@ -340,20 +353,17 @@ void TransferTask(void*) {
 
 }  // namespace
 
-bool photo_waiting() { return s_mode == Mode::Wait || s_task_busy.load(); }
+bool photo_waiting() { return s_mode == Mode::Wait; }
 
 void photo_begin_wait() {
-    if (s_task_busy.load()) {
-        return;
-    }
-    if (FISH_WIFI_SSID[0] == '\0') {
-        ShowMessage("未联网", 2500);
+    if (s_task_busy.load() || s_mode == Mode::Wait) {
         return;
     }
     if (FISH_PHOTO_SERVER[0] == '\0') {
         ShowMessage("未配置服务器", 2800);
         return;
     }
+    // 凭证可能来自 NVS 配网，不能只看编译期 FISH_WIFI_SSID。
     if (!wifi_connected()) {
         ShowMessage("未联网", 2500);
         return;
@@ -370,9 +380,10 @@ void photo_begin_wait() {
 }
 
 void photo_cancel() {
+    // 立刻退出 Wait，避免 HTTPS 阻塞时 LED/UI 还卡在「等待中」。
     s_cancel = true;
-    if (!s_task_busy.load()) {
-        s_code[0] = 0;
+    s_code[0] = 0;
+    if (s_mode == Mode::Wait) {
         s_mode = Mode::Show;
     }
 }
