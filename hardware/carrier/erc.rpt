@@ -1,9 +1,18 @@
-ERC report (2026-12-12T15:35:05, Encoding UTF8)
-Report includes: Errors
+ERC report (2026-12-13T16:12:13, Encoding UTF8)
+Report includes: Errors, Warnings, Exclusions
 
 ***** Sheet /
+[isolated_pin_label]: Label connected to only one pin
+    ; warning
+    @(121.92 mm, 198.12 mm): 全局标签 'unconnected-(J2-Pin_4-Pad4)'
+[isolated_pin_label]: Label connected to only one pin
+    ; warning
+    @(121.92 mm, 223.52 mm): 全局标签 'unconnected-(J1-Pin_1-Pad1)'
+[isolated_pin_label]: Label connected to only one pin
+    ; warning
+    @(121.92 mm, 236.22 mm): 全局标签 'unconnected-(J1-Pin_6-Pad6)'
 
- ** ERC messages: 0  Errors 0  Warnings 0
+ ** ERC messages: 3  Errors 0  Warnings 3
 
  ** Ignored checks:
     - Global label only appears once in the schematic

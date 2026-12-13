@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Generate the fished ESP32-C3 carrier PCB from KiCad library footprints.
 
-50×50 mm board for TFT, AHT20, optional INMP441, and external BOOT. Layout
-coordinates and routing live in this script; re-run after edits instead of
-hand-editing carrier.kicad_pcb. Footprint rotation is clockwise (KiCad).
+50×50 mm board for TFT, AHT20, optional INMP441, and external BOOT. USB is
+at Y=0. The side-actuated BOOT is centered on Y=50. Layout coordinates and
+routing live in this script; re-run after edits instead of hand-editing
+carrier.kicad_pcb. Footprint rotation is clockwise (KiCad).
 """
 
 import math
@@ -116,40 +117,50 @@ _register_pin_nets()
 # 50 x 50 mm board, 2 mm corners. Origin at top-left of outline.
 X0, Y0, X1, Y1, CORNER = 0.0, 0.0, 50.0, 50.0, 2.0
 
-# TFT module outline 44 x 34, centered on 50 x 50 board.
-TFT_W, TFT_H = 44.0, 34.0
-TFT_X0 = (X0 + X1 - TFT_W) / 2.0   # 3.0
-TFT_Y0 = (Y0 + Y1 - TFT_H) / 2.0   # 8.0
+# lcdwiki 1.54" IPS module: PCB 32.00 x 43.72 mm, 8 pins on the 32 mm edge.
+# The long side goes along X. Along Y the 43.72 mm body cannot sit between
+# the rear edge and the side switch (body about Y=43.9). Centered this way
+# the outline is X 3.14..46.86, Y 9.00..41.00, inside the 50 mm board.
+TFT_LONG, TFT_SHORT = 43.72, 32.00
+TFT_W, TFT_H = TFT_LONG, TFT_SHORT
+TFT_X0 = (X0 + X1 - TFT_W) / 2.0
+TFT_Y0 = (Y0 + Y1 - TFT_H) / 2.0
 TFT_X1, TFT_Y1 = TFT_X0 + TFT_W, TFT_Y0 + TFT_H
-# Header along bottom edge of glass module (adjust after physical check).
-# 8 pins @ 2.54, centered under module:
-TFT_PIN1_X = (X0 + X1) / 2.0 - 3.5 * 2.54
-TFT_PIN_Y = TFT_Y1 - 2.5
+# Pins centered on the right short edge. Photo shows the row about 3 mm
+# in from that edge; the datasheet only fixes the outline.
+TFT_PIN_INSET = 3.0
+TFT_PIN_X = TFT_X1 - TFT_PIN_INSET
+TFT_PIN1_Y = (TFT_Y0 + TFT_Y1) / 2.0 - 3.5 * 2.54
 
-# ESP on back: 18 x 22.5, USB at bottom, antenna at top.
+# ESP on the back, alone along the rear edge. USB end is Y=0 so the
+# cable leaves the rear wall. Antenna points inward (+Y). A 180° flip
+# of the old "USB at the bottom" placement swaps the rows: J1 (5V) is
+# the right row, J2 is the left row, pin 1 stays at the USB end.
 ESP_W, ESP_H = 18.0, 22.5
 ESP_X0 = (X0 + X1 - ESP_W) / 2.0
-ESP_Y0 = 4.0
+ESP_Y0 = 0.0
 ESP_X1, ESP_Y1 = ESP_X0 + ESP_W, ESP_Y0 + ESP_H
-ESP_ROW_L = ESP_X0 + (ESP_W - 15.24) / 2.0
-ESP_ROW_R = ESP_ROW_L + 15.24
-ESP_PIN1_Y = ESP_Y1 - 2.36   # USB end ≈ same offset as voices
-ESP_PIN8_Y = ESP_PIN1_Y - 7 * 2.54
+ESP_ROW_L = ESP_X0 + (ESP_W - 15.24) / 2.0   # J2
+ESP_ROW_R = ESP_ROW_L + 15.24                # J1, 5V row
+ESP_PIN1_Y = ESP_Y0 + 2.36
+ESP_PIN8_Y = ESP_PIN1_Y + 7 * 2.54
 
-# MIC front-right, 2 rows 7.62 apart. X is left of the earlier 43 mm
-# mark so the header courtyard clears MH4.
-MIC_C = (40.5, 43.0)
+# MIC on the back, lower left. Y is high enough that the row-B socket
+# courtyard clears the routes leaving the TFT header.
+MIC_C = (11.5, 31.69)
 MIC_R = 7.2
 MIC_X = MIC_C[0] - 2.54
 MIC_ROW_A = MIC_C[1] - 7.62 / 2.0
 MIC_ROW_B = MIC_C[1] + 7.62 / 2.0
 
-# AHT20 on back, bottom-left, courtyard clear of the TFT header.
-AHT_X, AHT_Y = 4.5, 40.0
+# AHT20 on the back, below the screen and right of the side switch.
+# The old (38, 34) spot sat on the vertical TFT header.
+AHT_X, AHT_Y = 35.2, 46.5
 
-# External BOOT switch, top-left. The bottom edge is the TFT header,
-# AHT20, and MH3; this corner stays outside the antenna keepout.
-BOOT_XY = (6.7, 2.2)
+# Right-angle BOOT on the front edge, centered. Rotation 180 points the
+# actuator out past Y=50 (the edge nearest the user). Pad 1 is the origin.
+BOOT_XY = (27.25, 48.2)
+BOOT_ROT = 180
 
 # M2 holes, 2.5 mm from edges.
 HOLE_R = 2.5
@@ -160,9 +171,10 @@ HOLES = [
     (X1 - HOLE_R, Y1 - HOLE_R),
 ]
 
-# Antenna keepout near top between ESP rows (back side sensitive).
-ANT_X0, ANT_X1 = ESP_ROW_L + 1.0, ESP_ROW_R - 1.0
-ANT_Y0, ANT_Y1 = Y0 + 0.4, ESP_PIN8_Y + 1.5
+# Antenna keepout just inboard of the ESP antenna, between the rows.
+# Clear of pin 8 (pad radius 0.85 mm).
+ANT_X0, ANT_X1 = ESP_ROW_L + 1.2, ESP_ROW_R - 1.2
+ANT_Y0, ANT_Y1 = ESP_PIN8_Y + 1.3, ESP_Y1 + 3.0
 
 
 def uid() -> str:
@@ -369,13 +381,16 @@ def chain(points, width, net, layer="F.Cu"):
     return [segment(a, b, width, net, layer) for a, b in zip(points, points[1:])]
 
 
-def text(msg, x, y, layer="F.SilkS", size=0.8, thick=0.13):
+def text(msg, x, y, layer="F.SilkS", size=0.8, thick=0.13, mirror=False):
+    effects = ["effects", ["font", ["size", str(size), str(size)], ["thickness", str(thick)]]]
+    if mirror:
+        effects.append(["justify", "mirror"])
     return [
         "gr_text", f'"{msg}"',
         ["at", f"{x:.4f}", f"{y:.4f}", "0"],
         ["layer", f'"{layer}"'],
         ["uuid", f'"{uid()}"'],
-        ["effects", ["font", ["size", str(size), str(size)], ["thickness", str(thick)]]],
+        effects,
     ]
 
 
@@ -604,19 +619,21 @@ def check_routes(segs, via_pts, pads):
                 continue
             gap = _seg_seg_dist(a, b, c, d) - TRACK_W
             if gap < COPPER_GAP - 1e-3:
-                problems.append(f"track gap {gap:.3f} {net}/{other} {layer}")
+                problems.append(
+                    f"track gap {gap:.3f} {net}/{other} {layer} {a}->{b} vs {c}->{d}"
+                )
         for pt, other in via_pts:
             if net == other:
                 continue
             gap = _point_seg_dist(pt, a, b) - half - VIA_R
             if gap < COPPER_GAP - 1e-3:
-                problems.append(f"track/via gap {gap:.3f} {net}/{other}")
+                problems.append(f"track/via gap {gap:.3f} {net}/{other} {a}->{b} via {pt}")
         for pt, other, copper_r, _hole_r in pads:
             if net == other:
                 continue
             gap = _point_seg_dist(pt, a, b) - half - copper_r
             if gap < COPPER_GAP - 1e-3:
-                problems.append(f"track/pad gap {gap:.3f} {net}/{other} at {pt}")
+                problems.append(f"track/pad gap {gap:.3f} {net}/{other} {a}->{b} pad {pt}")
 
     for i, (pt, net) in enumerate(via_pts):
         for other_pt, other in via_pts[i + 1:]:
@@ -643,9 +660,11 @@ def check_routes(segs, via_pts, pads):
 
 
 def main():
-    j1 = ((ESP_ROW_L, ESP_PIN1_Y), 180)
-    j2 = ((ESP_ROW_R, ESP_PIN1_Y), 180)
-    j6 = ((TFT_PIN1_X, TFT_PIN_Y), 90)
+    # Pin 1 at the USB end, pins increase toward the antenna (+Y).
+    j1 = ((ESP_ROW_R, ESP_PIN1_Y), 0)
+    j2 = ((ESP_ROW_L, ESP_PIN1_Y), 0)
+    # Pin 1 (GND) toward Y=0, pins increase toward the front. Glass is to the left.
+    j6 = ((TFT_PIN_X, TFT_PIN1_Y), 0)
     j3 = ((MIC_X, MIC_ROW_A), 90)
     j4 = ((MIC_X, MIC_ROW_B), 90)
     j5 = ((AHT_X, AHT_Y), 90)
@@ -670,19 +689,19 @@ def main():
         ),
         place(
             load_fp(lib, sock3),
-            *j3[0], j3[1], "J3", "MIC_A", pad_nets("J3"),
+            *j3[0], j3[1], "J3", "MIC_A", pad_nets("J3"), side="B",
         ),
         place(
             load_fp(lib, sock3),
-            *j4[0], j4[1], "J4", "MIC_B", pad_nets("J4"),
+            *j4[0], j4[1], "J4", "MIC_B", pad_nets("J4"), side="B",
         ),
         place(
             load_fp(lib, sock4),
             *j5[0], j5[1], "J5", "AHT20", pad_nets("J5"), side="B",
         ),
         place(
-            load_fp("Button_Switch_THT", "SW_PUSH_6mm"),
-            *BOOT_XY, 0, "SW1", "BOOT", pad_nets("SW1"),
+            load_fp("Button_Switch_THT", "SW_Tactile_SPST_Angled_PTS645Vx58-2LFS"),
+            *BOOT_XY, BOOT_ROT, "SW1", "BOOT", pad_nets("SW1"),
         ),
     ]
     for i, (hx, hy) in enumerate(HOLES, start=1):
@@ -704,10 +723,10 @@ def main():
     j3p = {n: p(j3, pin(n)) for n in range(1, 4)}
     j4p = {n: p(j4, pin(n)) for n in range(1, 4)}
     j5p = {n: p(j5, pin(n)) for n in range(1, 5)}
-    sw1_boot = pad_xy(BOOT_XY, 0, (0.0, 0.0))
-    sw1_p1b = pad_xy(BOOT_XY, 0, (6.5, 0.0))
-    sw1_p2a = pad_xy(BOOT_XY, 0, (0.0, 4.5))
-    sw1_p2b = pad_xy(BOOT_XY, 0, (6.5, 4.5))
+    sw1 = pad_xy(BOOT_XY, BOOT_ROT, (0.0, 0.0))
+    sw2 = pad_xy(BOOT_XY, BOOT_ROT, (4.5, 0.0))
+    sw_peg_a = pad_xy(BOOT_XY, BOOT_ROT, (-1.25, 2.49))
+    sw_peg_b = pad_xy(BOOT_XY, BOOT_ROT, (5.76, 2.49))
 
     tracks = []
     vias = []
@@ -725,115 +744,97 @@ def main():
         vias.append(via(pt, net))
         via_pts.append((pt, net))
 
-    # Escape J6 on the front, run the bus on the back, and drop to each ESP
-    # pad on the front so the vertical lanes do not cut through the headers.
-    add_route([j6p[3], (j6p[3][0], 36.8)], "SPI_SCK", "F.Cu")
-    add_via((j6p[3][0], 36.8), "SPI_SCK")
-    add_route([(j6p[3][0], 36.8), (11.0, 36.8)], "SPI_SCK", "B.Cu")
-    add_via((11.0, 36.8), "SPI_SCK")
-    add_route([(11.0, 36.8), (11.0, j1p[4][1])], "SPI_SCK", "F.Cu")
-    add_via((11.0, j1p[4][1]), "SPI_SCK")
-    add_route([(11.0, j1p[4][1]), j1p[4]], "SPI_SCK", "B.Cu")
+    add_route(
+        [j4p[1], (10.2, j4p[1][1]), (10.2, 32.75)],
+        "I2S_SD", "B.Cu",
+    )
+    add_via((10.2, 32.75), "I2S_SD")
+    add_route(
+        [(10.2, 32.75), (5.2, 32.75), (5.2, 4.5), (8.0, 4.5), (8.0, j2p[1][1]), j2p[1]],
+        "I2S_SD", "F.Cu",
+    )
+    # SCL climbs on the back, then crosses the TFT rises on the front.
+    add_route(
+        [j5p[3], (j5p[3][0], 43.5), (7.2, 43.5), (7.2, 20.3)],
+        "I2C_SCL", "B.Cu",
+    )
+    add_via((7.2, 20.3), "I2C_SCL")
+    add_route([(7.2, 20.3), (j2p[8][0], 20.3), j2p[8]], "I2C_SCL", "F.Cu")
+    # SDA stays on the back across the 3V3 bus, then enters J2 on the front.
+    add_route(
+        [j5p[4], (j5p[4][0], 40.0), (12.77, 40.0), (12.77, 18.5)],
+        "I2C_SDA", "B.Cu",
+    )
+    add_via((12.77, 18.5), "I2C_SDA")
+    add_route([(12.77, 18.5), (12.77, j2p[7][1]), j2p[7]], "I2C_SDA", "F.Cu")
 
-    add_route([j6p[5], (j6p[5][0], 34.8)], "LCD_RST", "F.Cu")
-    add_via((j6p[5][0], 34.8), "LCD_RST")
-    add_route([(j6p[5][0], 34.8), (12.6, 34.8)], "LCD_RST", "B.Cu")
-    add_via((12.6, 34.8), "LCD_RST")
-    add_route([(12.6, 34.8), (12.6, j1p[5][1])], "LCD_RST", "F.Cu")
-    add_via((12.6, j1p[5][1]), "LCD_RST")
-    add_route([(12.6, j1p[5][1]), j1p[5]], "LCD_RST", "B.Cu")
+    # I2S drops on the back, crosses under the keepout on the front, and
+    # comes back to the back to enter J1. The front run stays at y<=26.6
+    # so it misses the TFT MOSI cross at y=29.
+    add_route([j3p[1], (j3p[1][0], 25.85)], "I2S_SCK", "B.Cu")
+    add_via((j3p[1][0], 25.85), "I2S_SCK")
+    add_route([(j3p[1][0], 25.85), (35.2, 25.85)], "I2S_SCK", "F.Cu")
+    add_via((35.2, 25.85), "I2S_SCK")
+    add_route([(35.2, 25.85), (35.2, j1p[8][1]), j1p[8]], "I2S_SCK", "B.Cu")
+    add_route([j3p[2], (j3p[2][0], 26.60)], "I2S_WS", "B.Cu")
+    add_via((j3p[2][0], 26.60), "I2S_WS")
+    add_route([(j3p[2][0], 26.60), (36.2, 26.60)], "I2S_WS", "F.Cu")
+    add_via((36.2, 26.60), "I2S_WS")
+    add_route([(36.2, 26.60), (36.2, j1p[7][1]), j1p[7]], "I2S_WS", "B.Cu")
 
-    add_route([j6p[4], (j6p[4][0], 35.8)], "SPI_MOSI", "F.Cu")
-    add_via((j6p[4][0], 35.8), "SPI_MOSI")
-    add_route([(j6p[4][0], 35.8), (35.0, 35.8)], "SPI_MOSI", "B.Cu")
-    add_via((35.0, 35.8), "SPI_MOSI")
-    add_route([(35.0, 35.8), (35.0, j2p[2][1])], "SPI_MOSI", "F.Cu")
-    add_via((35.0, j2p[2][1]), "SPI_MOSI")
-    add_route([(35.0, j2p[2][1]), j2p[2]], "SPI_MOSI", "B.Cu")
+    # BOOT stays on the back copper so it can cross the front-side lane drops.
+    # It leaves the switch to the right, passes under the pegs, then runs
+    # down the left edge and into J2 pin 5.
+    add_route(
+        [sw1, (33.0, sw1[1]), (33.0, 44.0), (4.1, 44.0), (4.1, j2p[5][1]), j2p[5]],
+        "BOOT", "B.Cu",
+    )
+    # TFT header is vertical. SCK is on the front, RST on the back, so the
+    # two rises into J1 can pass each other. MOSI crosses on the front at
+    # y=29 (under the keepout, above the I2S front run). DC and CS cross
+    # on the back, DC stopping short of CS's left rise.
+    add_route(
+        [j6p[3], (42.55, j6p[3][1]), (42.55, j1p[4][1]), j1p[4]],
+        "SPI_SCK", "F.Cu",
+    )
+    add_route(
+        [j6p[5], (41.6, j6p[5][1]), (41.6, j1p[5][1]), j1p[5]],
+        "LCD_RST", "B.Cu",
+    )
+    add_route(
+        [j6p[4], (38.5, j6p[4][1]), (38.5, 34.0), (2.6, 34.0)],
+        "SPI_MOSI", "F.Cu",
+    )
+    add_via((2.6, 34.0), "SPI_MOSI")
+    add_route([(2.6, 34.0), (2.6, j2p[2][1]), j2p[2]], "SPI_MOSI", "B.Cu")
+    add_route([j6p[6], (41.2, j6p[6][1]), (41.2, 33.0)], "LCD_DC", "F.Cu")
+    add_via((41.2, 33.0), "LCD_DC")
+    add_route([(41.2, 33.0), (15.3, 33.0), (15.3, 16.2)], "LCD_DC", "B.Cu")
+    add_via((15.3, 16.2), "LCD_DC")
+    add_route([(15.3, 16.2), (15.3, j2p[6][1]), j2p[6]], "LCD_DC", "F.Cu")
+    # The long cross is on the back so it can pass MOSI. The drop into J2
+    # returns to the front so it can pass BOOT.
+    add_route([j6p[7], (42.3, j6p[7][1]), (42.3, 31.8)], "LCD_CS", "F.Cu")
+    add_via((42.3, 31.8), "LCD_CS")
+    add_route([(42.3, 31.8), (16.15, 31.8), (16.15, 13.8)], "LCD_CS", "B.Cu")
+    add_via((16.15, 13.8), "LCD_CS")
+    add_route([(16.15, 13.8), (16.15, j2p[3][1]), j2p[3]], "LCD_CS", "F.Cu")
 
-    add_route([j6p[7], (j6p[7][0], 32.8)], "LCD_CS", "F.Cu")
-    add_via((j6p[7][0], 32.8), "LCD_CS")
-    add_route([(j6p[7][0], 32.8), (36.4, 32.8)], "LCD_CS", "B.Cu")
-    add_via((36.4, 32.8), "LCD_CS")
-    add_route([(36.4, 32.8), (36.4, j2p[3][1])], "LCD_CS", "F.Cu")
-    add_via((36.4, j2p[3][1]), "LCD_CS")
-    add_route([(36.4, j2p[3][1]), j2p[3]], "LCD_CS", "B.Cu")
-
-    add_route([j6p[6], (j6p[6][0], 33.8)], "LCD_DC", "F.Cu")
-    add_via((j6p[6][0], 33.8), "LCD_DC")
-    add_route([(j6p[6][0], 33.8), (37.8, 33.8)], "LCD_DC", "B.Cu")
-    add_via((37.8, 33.8), "LCD_DC")
-    add_route([(37.8, 33.8), (37.8, j2p[6][1])], "LCD_DC", "F.Cu")
-    add_via((37.8, j2p[6][1]), "LCD_DC")
-    add_route([(37.8, j2p[6][1]), j2p[6]], "LCD_DC", "B.Cu")
-
-    # I2S escapes the MIC header on opposite sides of the pins so the two
-    # nets do not cross, then drops just west of J1, clear of the switch.
-    add_route([j3p[1], (j3p[1][0], 37.75), (16.15, 37.75)], "I2S_SCK", "B.Cu")
-    add_via((16.15, 37.75), "I2S_SCK")
-    add_route([(16.15, 37.75), (16.15, j1p[8][1])], "I2S_SCK", "F.Cu")
-    add_via((16.15, j1p[8][1]), "I2S_SCK")
-    add_route([(16.15, j1p[8][1]), j1p[8]], "I2S_SCK", "B.Cu")
-
-    # WS crosses the TFT pin gap (between J6 pins 1 and 2) before dropping
-    # beside J1, so it never runs down the MIC/TFT pad columns.
-    add_route([j3p[2], (j3p[2][0], 40.8), (17.38, 40.8)], "I2S_WS", "B.Cu")
-    add_via((17.38, 40.8), "I2S_WS")
-    add_route([(17.38, 40.8), (17.38, 27.0)], "I2S_WS", "F.Cu")
-    add_via((17.38, 27.0), "I2S_WS")
-    add_route([(17.38, 27.0), (15.35, 27.0)], "I2S_WS", "B.Cu")
-    add_via((15.35, 27.0), "I2S_WS")
-    add_route([(15.35, 27.0), (15.35, j1p[7][1])], "I2S_WS", "F.Cu")
-    add_via((15.35, j1p[7][1]), "I2S_WS")
-    add_route([(15.35, j1p[7][1]), j1p[7]], "I2S_WS", "B.Cu")
-
-    # I2S_SD stays right of the TFT header so it does not thread the J6 pins.
-    add_route([j4p[1], (j4p[1][0], 45.0), (44.8, 45.0)], "I2S_SD", "B.Cu")
-    add_via((44.8, 45.0), "I2S_SD")
-    add_route([(44.8, 45.0), (44.8, j2p[1][1])], "I2S_SD", "F.Cu")
-    add_via((44.8, j2p[1][1]), "I2S_SD")
-    add_route([(44.8, j2p[1][1]), j2p[1]], "I2S_SD", "B.Cu")
-
-    # I2C leaves AHT20 south of the pins, then climbs the right edge outside
-    # the antenna keepout and the MIC header.
-    add_route([j5p[3], (j5p[3][0], 42.8), (45.6, 42.8)], "I2C_SCL", "B.Cu")
-    add_via((45.6, 42.8), "I2C_SCL")
-    add_route([(45.6, 42.8), (45.6, j2p[8][1])], "I2C_SCL", "F.Cu")
-    add_via((45.6, j2p[8][1]), "I2C_SCL")
-    add_route([(45.6, j2p[8][1]), j2p[8]], "I2C_SCL", "B.Cu")
-
-    add_route([j5p[4], (j5p[4][0], 41.9), (46.8, 41.9)], "I2C_SDA", "B.Cu")
-    add_via((46.8, 41.9), "I2C_SDA")
-    add_route([(46.8, 41.9), (46.8, j2p[7][1])], "I2C_SDA", "F.Cu")
-    add_via((46.8, j2p[7][1]), "I2C_SDA")
-    add_route([(46.8, j2p[7][1]), j2p[7]], "I2C_SDA", "B.Cu")
-
-    # BOOT: tie both switch terminals, drop below the antenna keepout, then
-    # cross between J1/J2 pins 6 and 7.
-    boot_cross_y = (j1p[6][1] + j1p[7][1]) / 2
-    add_route([sw1_boot, sw1_p1b, (14.55, sw1_boot[1]), (14.55, boot_cross_y)], "BOOT", "F.Cu")
-    add_via((14.55, boot_cross_y), "BOOT")
-    add_route([(14.55, boot_cross_y), (39.2, boot_cross_y)], "BOOT", "B.Cu")
-    add_via((39.2, boot_cross_y), "BOOT")
-    add_route([(39.2, boot_cross_y), (39.2, j2p[5][1])], "BOOT", "F.Cu")
-    add_via((39.2, j2p[5][1]), "BOOT")
-    add_route([(39.2, j2p[5][1]), j2p[5]], "BOOT", "B.Cu")
-    add_route([sw1_p2a, sw1_p2b], "GND", "F.Cu")
-
-    # +3V3: front rail under the TFT header, back bone to AHT20, front lane
-    # at the left edge into J1 pin 3.
-    add_route([j6p[2], (j6p[2][0], 41.3), (j6p[8][0], 41.3), j6p[8]], "+3V3", "F.Cu")
-    add_route([j4p[2], (j4p[2][0], 44.2), (j6p[8][0], 44.2), (j6p[8][0], 41.3)], "+3V3", "F.Cu")
-    add_route([j5p[1], (j5p[1][0], 44.2), (j6p[2][0], 44.2)], "+3V3", "B.Cu")
-    add_via((j6p[2][0], 44.2), "+3V3")
-    add_route([(j6p[2][0], 44.2), (j6p[2][0], 41.3)], "+3V3", "F.Cu")
-    add_route([(j6p[2][0], 44.2), (2.9, 44.2)], "+3V3", "B.Cu")
-    add_via((2.9, 44.2), "+3V3")
-    add_route([(2.9, 44.2), (2.9, j1p[3][1])], "+3V3", "F.Cu")
-    add_via((2.9, j1p[3][1]), "+3V3")
-    add_route([(2.9, j1p[3][1]), j1p[3]], "+3V3", "B.Cu")
-
-    for pt in ((24.0, 28.0), (27.0, 18.0), (8.0, 22.0), (42.0, 28.0), (30.0, 26.0)):
+    # 3V3 stays right of the header, joins the front bus, and climbs to J1.
+    v3_x = 46.2
+    v3_y = 42.6
+    add_route([j6p[2], (v3_x, j6p[2][1]), (v3_x, v3_y)], "+3V3", "F.Cu")
+    add_route([j6p[8], (v3_x, j6p[8][1]), (v3_x, v3_y)], "+3V3", "F.Cu")
+    add_route([(v3_x, v3_y), (j4p[2][0], v3_y)], "+3V3", "F.Cu")
+    add_via((j4p[2][0], v3_y), "+3V3")
+    add_route([(j4p[2][0], v3_y), j4p[2]], "+3V3", "B.Cu")
+    add_route([j5p[1], (j5p[1][0], v3_y), (v3_x, v3_y)], "+3V3", "F.Cu")
+    add_route([(v3_x, v3_y), (v3_x, j1p[3][1]), j1p[3]], "+3V3", "F.Cu")
+    add_via((45.4, j6p[1][1]), "GND")
+    add_route([j6p[1], (45.4, j6p[1][1])], "GND", "F.Cu")
+    add_via((24.0, 45.2), "GND")
+    add_route([sw2, (24.0, sw2[1]), (24.0, 45.2)], "GND", "B.Cu")
+    for pt in ((12.0, 23.5), (33.5, 23.5), (10.0, 46.0), (48.0, 38.0)):
         add_via(pt, "GND")
 
     pads = []
@@ -848,11 +849,10 @@ def main():
     add_pads(j3p, "J3", 0.85, 0.5)
     add_pads(j4p, "J4", 0.85, 0.5)
     add_pads(j5p, "J5", 0.85, 0.5)
-    # SW_PUSH_6mm has two copper pads for each pin number.
-    pads.append((sw1_boot, PIN_NETS["SW1"]["1"], 1.0, 0.55))
-    pads.append((sw1_p1b, PIN_NETS["SW1"]["1"], 1.0, 0.55))
-    pads.append((sw1_p2a, PIN_NETS["SW1"]["2"], 1.0, 0.55))
-    pads.append((sw1_p2b, PIN_NETS["SW1"]["2"], 1.0, 0.55))
+    pads.append((sw1, PIN_NETS["SW1"]["1"], 0.875, 0.5))
+    pads.append((sw2, PIN_NETS["SW1"]["2"], 0.875, 0.5))
+    pads.append((sw_peg_a, "", 1.05, 0.65))
+    pads.append((sw_peg_b, "", 1.05, 0.65))
     for hx, hy in HOLES:
         pads.append(((hx, hy), "", 1.1, 1.1))
     check_routes(segs, via_pts, pads)
@@ -863,21 +863,25 @@ def main():
     graphics += rect((TFT_X0, TFT_Y0), (TFT_X1, TFT_Y1), "Dwgs.User")
     graphics += rect((ESP_X0, ESP_Y0), (ESP_X1, ESP_Y1), "Dwgs.User")
     graphics.append(circle(MIC_C, MIC_R, "Dwgs.User"))
-    graphics.append(text("ANT", (ANT_X0 + ANT_X1) / 2, ANT_Y0 + 1.2, layer="Dwgs.User", size=0.8))
+    graphics.append(text("ANT", (ANT_X0 + ANT_X1) / 2, (ANT_Y0 + ANT_Y1) / 2, layer="Dwgs.User", size=0.8))
+    graphics.append(text("USB", (ESP_X0 + ESP_X1) / 2, 4.0, size=1.0))
 
     for n, name in enumerate(
-        ["GND", "3V3", "SCK", "MOSI", "RST", "DC", "CS", "3V3"], start=1
+        ["GND", "VCC", "SCL", "SDA", "RST", "DC", "CS", "BL"], start=1
     ):
-        graphics.append(text(name, j6p[n][0], j6p[n][1] + 1.6, size=0.7, thick=0.12))
-    graphics.append(text("BOOT", 16.2, 3.4, size=0.8))
-    # MIC outline stays on Dwgs.User. A ⌀14.4 F.SilkS circle at MIC_C
-    # crosses J6 pad 8 and the 50 mm board edge.
-    graphics.append(text("fished", (X0 + X1) / 2, Y0 + 3.0, size=1.2, thick=0.15))
+        graphics.append(text(name, j6p[n][0] + 3.6, j6p[n][1], size=0.8, thick=0.12))
+    # Inboard of the side switch. The actuator is past Y=50; the body silk
+    # reaches about Y=43.9, so the label sits just inside that.
+    graphics.append(text("BOOT", 25.0, 43.2, size=0.8))
+    graphics.append(text("fished", 40.0, 4.2, size=1.0, thick=0.15))
 
-    graphics.append(text("ESP32-C3", (ESP_X0 + ESP_X1) / 2, ESP_Y0 + 2.0, layer="B.SilkS", size=1.0))
-    for n, name in enumerate(["VIN", "GND", "SCL", "SDA"], start=1):
+    graphics.append(text(
+        "ESP32-C3", (ESP_X0 + ESP_X1) / 2, ESP_Y1 - 3.0,
+        layer="B.SilkS", size=1.0, mirror=True,
+    ))
+    for n, name in enumerate(["3V3", "GND", "SCL", "SDA"], start=1):
         graphics.append(
-            text(name, j5p[n][0], j5p[n][1] + 2.2, layer="B.SilkS", size=0.7, thick=0.12)
+            text(name, j5p[n][0], j5p[n][1] + 2.2, layer="B.SilkS", size=0.8, thick=0.12, mirror=True)
         )
 
     zones = [gnd_zone("F.Cu", "GND_F"), gnd_zone("B.Cu", "GND_B"), keepout_zone()]

@@ -31,8 +31,12 @@
 #define BOARD_LCD_LITTLE_ENDIAN 1  // 改 0：软件交换 RGB565 字节序
 #define BOARD_LCD_INVERT 1         // 改 0：颜色反相
 #define BOARD_LCD_BGR 0            // 改 1：红蓝对调
-#define BOARD_LCD_MIRROR_X 0
+// 屏上放棱镜观看，反射会左右颠倒。这里预先镜像，透过棱镜才是正的。
+#define BOARD_LCD_MIRROR_X 1
 #define BOARD_LCD_MIRROR_Y 0
+// 模组长边沿 X，排针在右边，第 1 脚朝 USB。相对「排针在下边」转了 90°，
+// 这里把行列对调，画面的上方仍朝 USB。棱镜的左右镜像仍由 MIRROR_X 负责。
+#define BOARD_LCD_SWAP_XY 1
 #define BOARD_LCD_X_GAP 0
 #define BOARD_LCD_Y_GAP 0
 

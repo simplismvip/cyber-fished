@@ -1,8 +1,26 @@
 ** Drc report for carrier.kicad_pcb **
-** Created on 2026-12-12T15:35:08 **
-** Report includes: Errors **
+** Created on 2026-12-13T17:58:03 **
+** Report includes: Errors, Warnings, Exclusions **
 
-** Found 0 DRC violations **
+** Found 6 DRC violations **
+[lib_footprint_mismatch]: 封装 'PinSocket_1x08_P2.54mm_Vertical' 与库 'Connector_PinSocket_2.54mm' 中的副本不匹配
+    Local override; warning
+    @(32.6200 mm, 2.3600 mm): 封装 J1
+[lib_footprint_mismatch]: 封装 'PinSocket_1x08_P2.54mm_Vertical' 与库 'Connector_PinSocket_2.54mm' 中的副本不匹配
+    Local override; warning
+    @(17.3800 mm, 2.3600 mm): 封装 J2
+[lib_footprint_mismatch]: 封装 'PinSocket_1x03_P2.54mm_Vertical' 与库 'Connector_PinSocket_2.54mm' 中的副本不匹配
+    Local override; warning
+    @(8.9600 mm, 27.8800 mm): 封装 J3
+[lib_footprint_mismatch]: 封装 'PinSocket_1x03_P2.54mm_Vertical' 与库 'Connector_PinSocket_2.54mm' 中的副本不匹配
+    Local override; warning
+    @(8.9600 mm, 35.5000 mm): 封装 J4
+[lib_footprint_mismatch]: 封装 'PinSocket_1x04_P2.54mm_Vertical' 与库 'Connector_PinSocket_2.54mm' 中的副本不匹配
+    Local override; warning
+    @(35.2000 mm, 46.5000 mm): 封装 J5
+[lib_footprint_mismatch]: 封装 'SW_Tactile_SPST_Angled_PTS645Vx58-2LFS' 与库 'Button_Switch_THT' 中的副本不匹配
+    Local override; warning
+    @(27.2500 mm, 48.2000 mm): 封装 SW1
 
 ** Found 0 unconnected pads **
 

@@ -2,6 +2,7 @@
 
 #include "board_config.h"
 
+#include <esp_log.h>
 #include <esp_timer.h>
 
 #include <driver/gpio.h>
@@ -16,6 +17,10 @@ int64_t s_arm_at = 0;
 }  // namespace
 
 void button_init() {
+    const gpio_num_t pin = static_cast<gpio_num_t>(BOARD_BOOT_GPIO);
+    // GPIO9 是启动脚，复位后可能还被 hold 住，外部按键就拉不动。
+    gpio_hold_dis(pin);
+    gpio_reset_pin(pin);
     gpio_config_t io = {};
     io.pin_bit_mask = 1ULL << BOARD_BOOT_GPIO;
     io.mode = GPIO_MODE_INPUT;
@@ -24,6 +29,7 @@ void button_init() {
     io.intr_type = GPIO_INTR_DISABLE;
     gpio_config(&io);
     s_arm_at = esp_timer_get_time() + 300000;
+    ESP_LOGI("button", "GPIO%d level %d (1=released)", BOARD_BOOT_GPIO, gpio_get_level(pin));
 }
 
 ButtonEvent button_poll() {

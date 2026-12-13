@@ -151,6 +151,7 @@ bool display_init() {
     esp_lcd_panel_reset(s_panel);
     esp_lcd_panel_init(s_panel);
     esp_lcd_panel_invert_color(s_panel, BOARD_LCD_INVERT);
+    esp_lcd_panel_swap_xy(s_panel, BOARD_LCD_SWAP_XY);
     esp_lcd_panel_mirror(s_panel, BOARD_LCD_MIRROR_X, BOARD_LCD_MIRROR_Y);
     esp_lcd_panel_set_gap(s_panel, BOARD_LCD_X_GAP, BOARD_LCD_Y_GAP);
     esp_lcd_panel_disp_on_off(s_panel, true);

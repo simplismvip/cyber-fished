@@ -26,7 +26,7 @@ SHEET_UUID = "f7c2a9e4-1b6d-4e83-a5c0-8d3f6b1e9a27"
 FP8 = "Connector_PinSocket_2.54mm:PinSocket_1x08_P2.54mm_Vertical"
 FP4 = "Connector_PinSocket_2.54mm:PinSocket_1x04_P2.54mm_Vertical"
 FP3 = "Connector_PinSocket_2.54mm:PinSocket_1x03_P2.54mm_Vertical"
-FP_SW = "Button_Switch_THT:SW_PUSH_6mm"
+FP_SW = "Button_Switch_THT:SW_Tactile_SPST_Angled_PTS645Vx58-2LFS"
 FP_MH = "MountingHole:MountingHole_2.2mm_M2"
 
 POWER = {"+3V3", "GND"}

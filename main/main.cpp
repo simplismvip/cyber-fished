@@ -1,3 +1,4 @@
+#include "board_config.h"
 #include "aht20.hpp"
 #include "assets.hpp"
 #include "blit.hpp"
@@ -28,6 +29,8 @@
 #include <esp_timer.h>
 #include <nvs.h>
 #include <nvs_flash.h>
+
+#include <driver/gpio.h>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -132,6 +135,11 @@ extern "C" void app_main(void) {
     ESP_LOGW(kTag, "SCENE_BENCH on: auto-cycle %u scenes", static_cast<unsigned>(kSceneCount));
 #else
     uint8_t scene = LoadScene();
+    // 配网成功后场景号仍是 16，下次开机又停在「配网」。已经有凭证就回鱼缸。
+    if (scene == 16 && wifi_has_credentials()) {
+        scene = 0;
+        SaveScene(scene);
+    }
     ESP_LOGI(kTag, "boot scene %s (%u)", SceneName(scene), static_cast<unsigned>(scene));
 #endif
     bool entered = true;
@@ -191,6 +199,11 @@ extern "C" void app_main(void) {
             bench_scene_at = frame_start;
         }
 #endif
+        if (ev != ButtonEvent::None) {
+            ESP_LOGI(kTag, "button %s scene %s gpio9=%d",
+                     ev == ButtonEvent::Long ? "long" : "short", SceneName(scene),
+                     gpio_get_level(static_cast<gpio_num_t>(BOARD_BOOT_GPIO)));
+        }
         if (ev == ButtonEvent::Short) {
             // 传图等待中短按 = 取消本次等待。按键必须在这里吞掉，
             // 否则会继续往下走到场景切换，用户按「取消」却被踢到下一个场景。
@@ -243,8 +256,7 @@ extern "C" void app_main(void) {
 #if !SCENE_BENCH
         // 凭证存在却一直连不上：多半是密码错了。等一会儿自动开热点让用户重配，
         // 否则设备会一直安静地重连，用户看不出出了什么问题。
-        if (!portal_opened && scene != 16 && esp_timer_get_time() >= sta_deadline &&
-            !wifi_connected()) {
+        if (!portal_opened && esp_timer_get_time() >= sta_deadline && !wifi_connected()) {
             portal_opened = true;
             scene = 16;
             SaveScene(scene);
