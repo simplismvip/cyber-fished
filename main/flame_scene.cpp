@@ -12,8 +12,8 @@ constexpr int kFireH = 30;
 constexpr int kFireN = kFireW * kFireH;
 constexpr int kCtrlN = 8;
 constexpr int kScale = 5;
-constexpr int kCooling = 42;
-constexpr int kSparking = 210;
+constexpr int kCooling = 20;
+constexpr int kSparking = 230;
 
 uint8_t* s_heat = nullptr;
 uint8_t* s_pal = nullptr;  // [256][3] 展平
@@ -90,6 +90,25 @@ void FireEnvelope() {
     }
 }
 
+void Ignite(int y, int chance, int keep) {
+    const int base = y * kFireW;
+    for (int x = 0; x < kFireW; ++x) {
+        if (Rnd8() >= chance) {
+            continue;
+        }
+        int v = static_cast<int>(s_base_col[x]) * keep / 3;
+        if (y == kFireH - 1) {
+            v += Rnd8() >> 3;
+        }
+        if (v > 255) {
+            v = 255;
+        }
+        if (s_heat[base + x] < v) {
+            s_heat[base + x] = static_cast<uint8_t>(v);
+        }
+    }
+}
+
 void FireStep(int wind) {
     const int cool_step = (kCooling * 10) / kFireH + 2;
     for (int i = 0; i < kFireN; ++i) {
@@ -97,7 +116,7 @@ void FireStep(int wind) {
         s_heat[i] = s_heat[i] > loss ? static_cast<uint8_t>(s_heat[i] - loss) : 0;
     }
 
-    const int shift = wind + static_cast<int>(Rnd8() % 3) - 1;
+    const int shift = wind;
     for (int y = 0; y < kFireH - 1; ++y) {
         const int below = (y + 1) * kFireW;
         const int cur = y * kFireW;
@@ -116,15 +135,9 @@ void FireStep(int wind) {
     }
 
     FireEnvelope();
-    const int base = (kFireH - 1) * kFireW;
-    for (int x = 0; x < kFireW; ++x) {
-        if (Rnd8() < kSparking) {
-            const uint8_t v = static_cast<uint8_t>(s_base_col[x] + (Rnd8() >> 3));
-            if (s_heat[base + x] < v) {
-                s_heat[base + x] = v;
-            }
-        }
-    }
+    Ignite(kFireH - 1, kSparking, 3);
+    Ignite(kFireH - 2, 170, 2);
+    Ignite(kFireH - 3, 90, 1);
 }
 
 void BlitFire() {
@@ -161,7 +174,8 @@ void flame_frame(float dt_sec) {
         FireInit();
     }
     s_wind_tick += 1;
-    const int wind = ((s_wind_tick / 20) % 2) == 0 ? -1 : 1;
+    const int phase = s_wind_tick % 180;
+    const int wind = phase < 8 ? -1 : (phase >= 172 ? 1 : 0);
     display_copy_bg(true);
     FireStep(wind);
     BlitFire();

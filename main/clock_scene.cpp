@@ -12,6 +12,11 @@ namespace {
 
 constexpr int kCx = 120;
 constexpr int kCy = 128;
+constexpr int kFace = 85;
+constexpr int kRingIn = 75;
+constexpr int kRimOut = 73;
+constexpr int kRimIn = 70;
+constexpr int kNumR = 53;
 constexpr float kTau = 6.2831853f;
 constexpr float kHalfPi = 1.5707963f;
 
@@ -44,34 +49,6 @@ void Disc(int cx, int cy, int r, uint16_t color) {
             }
         }
     }
-}
-
-void FillTri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t color) {
-    const int minx = std::min(x0, std::min(x1, x2));
-    const int maxx = std::max(x0, std::max(x1, x2));
-    const int miny = std::min(y0, std::min(y1, y2));
-    const int maxy = std::max(y0, std::max(y1, y2));
-    auto edge = [](int ax, int ay, int bx, int by, int px, int py) {
-        return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
-    };
-    for (int y = miny; y <= maxy; ++y) {
-        for (int x = minx; x <= maxx; ++x) {
-            const int w0 = edge(x1, y1, x2, y2, x, y);
-            const int w1 = edge(x2, y2, x0, y0, x, y);
-            const int w2 = edge(x0, y0, x1, y1, x, y);
-            if ((w0 >= 0 && w1 >= 0 && w2 >= 0) || (w0 <= 0 && w1 <= 0 && w2 <= 0)) {
-                Plot(x, y, color);
-            }
-        }
-    }
-}
-
-void Ear(int tipx, int tipy, int lx, int ly, int rx, int ry) {
-    FillTri(tipx, tipy, lx, ly, rx, ry, Rgb565(255, 214, 170));
-    const int mx = (tipx + lx + rx) / 3;
-    const int my = (tipy + ly + ry) / 3;
-    auto inset = [](int v, int m) { return m + (v - m) * 52 / 100; };
-    FillTri(inset(tipx, mx), inset(tipy, my), inset(lx, mx), inset(ly, my), inset(rx, mx), inset(ry, my), Rgb565(255, 128, 164));
 }
 
 void Capsule(float turns, int length, int radius, uint16_t color) {
@@ -231,21 +208,21 @@ void DrawTinyText(int x, int y, const char* text, uint16_t color) {
 void DrawFaceNotes(const ClockNow& now) {
     const uint16_t color = Rgb565(255, 220, 206);
     const char* week = kWeek[now.wday];
-    DrawTinyText(kCx - 5, kCy - 34, week, color);
+    DrawTinyText(kCx - 6, kCy - 42, week, color);
     char date[6] = {'0', '0', '/', '0', '0', 0};
     date[0] = static_cast<char>('0' + (now.month / 10) % 10);
     date[1] = static_cast<char>('0' + now.month % 10);
     date[3] = static_cast<char>('0' + (now.day / 10) % 10);
     date[4] = static_cast<char>('0' + now.day % 10);
-    DrawTinyText(kCx + 17, kCy - 2, date, color);
+    DrawTinyText(kCx + 22, kCy - 2, date, color);
 }
 
 void DrawHours() {
     const uint16_t color = Rgb565(255, 244, 230);
     for (int i = 0; i < 12; ++i) {
         const float ang = -kHalfPi + i * kTau / 12.0f;
-        const int x = kCx + static_cast<int>(std::cos(ang) * 42.0f);
-        const int y = kCy + static_cast<int>(std::sin(ang) * 42.0f);
+        const int x = kCx + static_cast<int>(std::cos(ang) * static_cast<float>(kNumR));
+        const int y = kCy + static_cast<int>(std::sin(ang) * static_cast<float>(kNumR));
         const int hour = i == 0 ? 12 : i;
         if (hour >= 10) {
             DrawDigit(x - 7, y - 5, hour / 10, color);
@@ -274,31 +251,28 @@ void clock_frame(float dt_sec) {
     TinyHeart(24, 196, Rgb565(255, 150, 180));
     TinyHeart(210, 188, Rgb565(255, 150, 180));
 
-    Ear(kCx - 26, kCy - 84, kCx - 46, kCy - 50, kCx - 12, kCy - 58);
-    Ear(kCx + 26, kCy - 84, kCx + 12, kCy - 58, kCx + 46, kCy - 50);
-
     const uint16_t ring = Rgb565(255, 214, 170);
     const uint16_t rim = Rgb565(255, 150, 180);
-    for (int y = -70; y <= 70; ++y) {
-        for (int x = -70; x <= 70; ++x) {
+    for (int y = -kFace; y <= kFace; ++y) {
+        for (int x = -kFace; x <= kFace; ++x) {
             const int d2 = x * x + y * y;
-            if (d2 >= 60 * 60 && d2 <= 68 * 68) {
+            if (d2 >= kRingIn * kRingIn && d2 <= kFace * kFace) {
                 Plot(kCx + x, kCy + y, ring);
-            } else if (d2 >= 56 * 56 && d2 <= 58 * 58) {
+            } else if (d2 >= kRimIn * kRimIn && d2 <= kRimOut * kRimOut) {
                 Plot(kCx + x, kCy + y, rim);
             }
         }
     }
     DrawHours();
 
-    Capsule(now.hour / 12.0f, 30, 5, Rgb565(255, 236, 214));
-    Capsule(now.minute / 60.0f, 40, 4, Rgb565(255, 176, 198));
+    Capsule(now.hour / 12.0f, 38, 6, Rgb565(255, 236, 214));
+    Capsule(now.minute / 60.0f, 50, 5, Rgb565(255, 176, 198));
     const float sec_ang = -kHalfPi + now.second / 60.0f * kTau;
-    Capsule(now.second / 60.0f, 54, 2, Rgb565(255, 96, 132));
-    TinyHeart(kCx + static_cast<int>(std::cos(sec_ang) * 54.0f), kCy + static_cast<int>(std::sin(sec_ang) * 54.0f),
+    Capsule(now.second / 60.0f, 66, 2, Rgb565(255, 96, 132));
+    TinyHeart(kCx + static_cast<int>(std::cos(sec_ang) * 66.0f), kCy + static_cast<int>(std::sin(sec_ang) * 66.0f),
               Rgb565(255, 96, 132));
-    Disc(kCx, kCy, 7, Rgb565(255, 244, 230));
-    Disc(kCx, kCy, 4, Rgb565(255, 128, 164));
+    Disc(kCx, kCy, 9, Rgb565(255, 244, 230));
+    Disc(kCx, kCy, 5, Rgb565(255, 128, 164));
 
     if (now.wday >= 0 && now.wday < 7) {
         DrawFaceNotes(now);

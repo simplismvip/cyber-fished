@@ -8,7 +8,7 @@ namespace {
 
 constexpr int kCx = 120;
 constexpr int kCy = 112;
-constexpr int kRadius = 46;
+constexpr int kRadius = 70;
 
 struct Crater {
     int8_t x;
@@ -17,7 +17,7 @@ struct Crater {
 };
 
 constexpr Crater kCraters[] = {
-    {14, -8, 5}, {-16, 8, 4}, {2, 18, 6}, {-8, -18, 3}, {20, 12, 3}, {-22, -6, 3},
+    {21, -12, 8}, {-24, 12, 6}, {3, 27, 9}, {-12, -27, 5}, {30, 18, 5}, {-33, -9, 5},
 };
 
 constexpr uint8_t kStars[][3] = {

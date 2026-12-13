@@ -1,5 +1,6 @@
 #include "heart_scene.hpp"
 
+#include "assets.hpp"
 #include "display.hpp"
 
 #include <cmath>
@@ -9,11 +10,11 @@
 namespace {
 
 constexpr int kCx = 120;
-constexpr int kCy = 132;
+constexpr int kCy = 118;
 constexpr int kN = 480;
 constexpr float kTau = 6.2831853f;
-constexpr float kBase = 5.05f;
-constexpr int kSparks = 6;
+constexpr float kBase = 4.2f;
+constexpr int kSparks = 4;
 
 struct Unit {
     int16_t x;
@@ -108,9 +109,9 @@ void Fill(int scale_q8) {
     if (span < 1) {
         span = 1;
     }
-    const int hx = kCx - ((scale_q8 * 1587) >> 16);
-    const int hy = kCy - ((scale_q8 * 1382) >> 16);
-    const int rad = (scale_q8 * 435) >> 16;
+    const int hx = kCx - (scale_q8 * 7) / 256;
+    const int hy = kCy - (scale_q8 * 6) / 256;
+    const int rad = (scale_q8 * 5) / 256;
     const int rad2 = rad * rad;
 
     for (int y = 0; y < kScreenH; ++y) {
@@ -134,10 +135,12 @@ void Fill(int scale_q8) {
         } else if (t > 256) {
             t = 256;
         }
-        const int g = (188 * (256 - t) + 42 * t) >> 8;
-        const int bcol = (210 * (256 - t) + 88 * t) >> 8;
-        const uint16_t color = Rgb565(255, static_cast<uint8_t>(g), static_cast<uint8_t>(bcol));
-        const uint16_t shine = Rgb565(255, 236, 240);
+        const int red = (255 * (256 - t) + 168 * t) >> 8;
+        const int green = (46 * (256 - t) + 10 * t) >> 8;
+        const int blue = (58 * (256 - t) + 18 * t) >> 8;
+        const uint16_t color = Rgb565(static_cast<uint8_t>(red), static_cast<uint8_t>(green), static_cast<uint8_t>(blue));
+        const uint16_t rim = Rgb565(120, 10, 24);
+        const uint16_t shine = Rgb565(255, 168, 174);
         for (int i = 0; i + 1 < n; i += 2) {
             int x0 = (row[i] + 255) >> 8;
             int x1 = row[i + 1] >> 8;
@@ -150,8 +153,9 @@ void Fill(int scale_q8) {
             for (int x = x0; x <= x1; ++x) {
                 const int dx = x - hx;
                 const int dy = y - hy;
-                const bool gloss = dx * dx * 115 / 100 + dy * dy <= rad2;
-                Plot(x, y, gloss ? shine : color);
+                const bool gloss = dx * dx + dy * dy * 5 / 4 <= rad2;
+                const bool edge = x <= x0 + 1 || x >= x1 - 1;
+                Plot(x, y, gloss ? shine : (edge ? rim : color));
             }
         }
     }
@@ -173,17 +177,29 @@ void Spark(int index, int scale_q8) {
     if (wave < 0.2f) {
         return;
     }
-    const int bri = static_cast<int>(90 + wave * 165);
+    const int bri = static_cast<int>(70 + wave * 120);
     const int at = index * (kN / kSparks);
-    const int out = scale_q8 * 115 / 100;
+    const int out = scale_q8 * 108 / 100;
     const int x = kCx + ((s_unit[at].x * out) >> 16);
     const int y = kCy - ((s_unit[at].y * out) >> 16);
-    const uint16_t color = Rgb565(255, static_cast<uint8_t>(bri), static_cast<uint8_t>(200 + bri / 8));
+    const uint16_t color = Rgb565(255, static_cast<uint8_t>(bri / 2), static_cast<uint8_t>(bri / 3));
     Plot(x, y, color);
-    Plot(x - 1, y, color);
-    Plot(x + 1, y, color);
-    Plot(x, y - 1, color);
-    Plot(x, y + 1, color);
+}
+
+void DrawPulse(int scale_q8, float beat) {
+    const float p = std::fmod(s_time, 1.15f) / 1.15f;
+    int bpm = 72;
+    if (p < 0.14f) {
+        bpm = 88;
+    } else if (p < 0.30f && p >= 0.18f) {
+        bpm = 76;
+    }
+    char text[3] = {static_cast<char>('0' + bpm / 10), static_cast<char>('0' + bpm % 10), 0};
+    const int pop = 220 + static_cast<int>(beat * 800.0f);
+    const int y = kCy + (scale_q8 * 4) / 256;
+    const uint16_t face = p < 0.14f ? Rgb565(255, 248, 242) : Rgb565(255, 228, 220);
+    font_draw_pop(text, 1, kCx, y, Rgb565(96, 8, 18), pop, 1);
+    font_draw_pop(text, 1, kCx, y, face, pop, 0);
 }
 
 }  // namespace
@@ -203,6 +219,7 @@ void heart_frame(float dt_sec) {
 
     display_copy_bg(true);
     Fill(scale_q8);
+    DrawPulse(scale_q8, Beat(s_time));
     for (int i = 0; i < kSparks; ++i) {
         Spark(i, scale_q8);
     }
