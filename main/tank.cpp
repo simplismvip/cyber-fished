@@ -13,6 +13,8 @@
 namespace {
 
 constexpr int kFishCount = 3;
+// 水母图是 26×34，绘制时放大一倍。鱼改用完整图，完整图正好是现在小图的两倍。
+constexpr int kJellyScale = 2;
 constexpr int kPelletCount = 6;
 constexpr int kBubbleCount = 8;
 constexpr int kPlantCount = 4;
@@ -123,9 +125,9 @@ void PushApart(Fish& f, float dt) {
         const float dx = f.x - o.x;
         const float dy = f.y - o.y;
         const float d = sqrtf(dx * dx + dy * dy);
-        if (d < 22.0f && d > 0.5f) {
-            f.x += dx / d * 22.0f * dt;
-            f.y += dy / d * 22.0f * dt;
+        if (d < 44.0f && d > 0.5f) {
+            f.x += dx / d * 44.0f * dt;
+            f.y += dy / d * 44.0f * dt;
         }
     }
 }
@@ -165,12 +167,12 @@ float ClampPitch(float p) {
 
 void EnterFish(Fish& f) {
     f.on = true;
-    f.small = true;
+    f.small = false;
     f.kind = s_next_kind % 4;
     s_next_kind += 1;
     f.facing_right = (esp_random() & 1) != 0;
     f.y = Randf(48.0f, 196.0f);
-    f.x = f.facing_right ? -24.0f : static_cast<float>(kScreenW + 24);
+    f.x = f.facing_right ? -48.0f : static_cast<float>(kScreenW + 48);
     f.pitch = Randf(-0.2f, 0.2f);
     f.pitch_target = f.pitch;
     f.pitch_wander = Randf(1.2f, 2.4f);
@@ -241,13 +243,13 @@ void UpdateFish(Fish& f, float dt) {
             }
         }
         if (!f.leaving && !f.turning) {
-            if (f.y < 30.0f) {
+            if (f.y < 48.0f) {
                 f.pitch_target = Randf(0.16f, 0.36f);
-            } else if (f.y > kScreenH - 30.0f) {
+            } else if (f.y > kScreenH - 48.0f) {
                 f.pitch_target = Randf(-0.36f, -0.16f);
             }
             const bool hit_side =
-                (f.facing_right && f.x > kScreenW - 28.0f) || (!f.facing_right && f.x < 28.0f);
+                (f.facing_right && f.x > kScreenW - 48.0f) || (!f.facing_right && f.x < 48.0f);
             if (hit_side) {
                 f.turning = true;
                 f.turn = 0;
@@ -281,15 +283,15 @@ void UpdateFish(Fish& f, float dt) {
     f.y += f.vy * dt;
     if (!f.leaving) {
         PushApart(f, dt);
-        if (f.y < 16.0f) {
-            f.y = 16.0f;
+        if (f.y < 32.0f) {
+            f.y = 32.0f;
             f.pitch_target = fabsf(f.pitch_target);
-        } else if (f.y > kScreenH - 16.0f) {
-            f.y = static_cast<float>(kScreenH - 16);
+        } else if (f.y > kScreenH - 32.0f) {
+            f.y = static_cast<float>(kScreenH - 32);
             f.pitch_target = -fabsf(f.pitch_target);
         }
     }
-    if (f.leaving && (f.x < -36.0f || f.x > kScreenW + 36.0f)) {
+    if (f.leaving && (f.x < -72.0f || f.x > kScreenW + 72.0f)) {
         f.on = false;
         f.prev.valid = false;
         s_enter_in = Randf(0.8f, 1.6f);
@@ -302,12 +304,18 @@ void UpdateFish(Fish& f, float dt) {
             }
             const float ex = p.x - f.x;
             const float ey = p.y - f.y;
-            if (ex * ex + ey * ey < 14.0f * 14.0f) {
+            if (ex * ex + ey * ey < 28.0f * 28.0f) {
                 p.on = false;
                 SpawnBubble(f.x, f.y);
             }
         }
     }
+}
+
+int JellyBody(bool height) {
+    const Sprite* sp = assets_sprite(kSpJelly0);
+    const int n = sp != nullptr ? (height ? sp->h : sp->w) : (height ? 34 : 26);
+    return n * kJellyScale;
 }
 
 float NextJellyWait() {
@@ -326,9 +334,10 @@ void BeginJellyCycle() {
     s_jelly.pulse_at = s_jelly.leaving ? Randf(0.35f, 0.5f) : Randf(0.64f, 0.84f);
     s_jelly.rise = s_jelly.leaving ? Randf(28.0f, 42.0f) : Randf(16.0f, 34.0f);
     s_jelly.sink = s_jelly.leaving ? 0.0f : Randf(2.0f, 8.0f);
-    if (s_jelly.x < 28.0f) {
+    const int body_w = JellyBody(false);
+    if (s_jelly.x < static_cast<float>(body_w)) {
         s_jelly.lean_sign = 1;
-    } else if (s_jelly.x > static_cast<float>(kScreenW) - 54.0f) {
+    } else if (s_jelly.x > static_cast<float>(kScreenW - body_w * 2)) {
         s_jelly.lean_sign = -1;
     }
     s_jelly.lean = Randf(0.22f, 0.40f) * static_cast<float>(s_jelly.lean_sign);
@@ -338,7 +347,8 @@ void BeginJellyCycle() {
 void SpawnJelly() {
     s_jelly.on = true;
     s_jelly.leaving = false;
-    s_jelly.x = Randf(18.0f, static_cast<float>(kScreenW - 46));
+    const int body_w = JellyBody(false);
+    s_jelly.x = Randf(8.0f, static_cast<float>(kScreenW - body_w - 8));
     s_jelly.y = static_cast<float>(kScreenH + 2);
     s_jelly.pulses_left = 5 + static_cast<int>(esp_random() % 7);
     s_jelly.lean_sign = (esp_random() & 1) != 0 ? 1 : -1;
@@ -387,13 +397,14 @@ void UpdateJelly(float dt) {
         const int step = static_cast<int>((s_jelly.phase / s_jelly.pulse_at) * 4.0f);
         s_jelly.frame = step > 3 ? 3 : step;
     }
+    const int body_w = JellyBody(false);
+    const float max_x = static_cast<float>(kScreenW - body_w - 4);
     if (s_jelly.x < 4.0f) {
         s_jelly.x = 4.0f;
-    } else if (s_jelly.x > static_cast<float>(kScreenW) - 30.0f) {
-        s_jelly.x = static_cast<float>(kScreenW) - 30.0f;
+    } else if (s_jelly.x > max_x) {
+        s_jelly.x = max_x;
     }
-    const Sprite* sp = assets_sprite(kSpJelly0);
-    const float h = sp != nullptr ? static_cast<float>(sp->h) : 34.0f;
+    const float h = static_cast<float>(JellyBody(true));
     if (s_jelly.y < -h - 6.0f || s_jelly.y > kScreenH + h) {
         s_jelly.on = false;
         s_jelly.leaving = false;
@@ -413,7 +424,8 @@ void DrawJelly() {
         return;
     }
     const int lean_q8 = static_cast<int>(s_jelly.lean * 256.0f);
-    s_jelly.prev = blit_tilt(sp, static_cast<int>(s_jelly.x), static_cast<int>(s_jelly.y), lean_q8);
+    s_jelly.prev = blit_tilt(sp, static_cast<int>(s_jelly.x), static_cast<int>(s_jelly.y), lean_q8,
+                             kJellyScale);
 }
 
 void DrawFish(Fish& f) {
@@ -428,17 +440,17 @@ void DrawFish(Fish& f) {
     const float squash = 1.0f - 0.18f * sinf(f.turn * 3.1415926f);
     const int squash_q8 = static_cast<int>(squash * 256.0f);
     const int dw = (sp->w * squash_q8) >> 8;
-    const float bob = sinf(f.bob) * 1.2f;
+    const float bob = sinf(f.bob) * 2.4f;
     const int dx = static_cast<int>(f.x) - dw / 2;
     const int dy = static_cast<int>(f.y + bob) - sp->h / 2;
     int pitch = static_cast<int>(f.pitch * 8.0f);
-    if (pitch > 3) {
-        pitch = 3;
+    if (pitch > 6) {
+        pitch = 6;
     }
-    if (pitch < -3) {
-        pitch = -3;
+    if (pitch < -6) {
+        pitch = -6;
     }
-    f.prev = blit_fish(sp, dx, dy, f.facing_right, f.phase, 5, squash_q8, pitch);
+    f.prev = blit_fish(sp, dx, dy, f.facing_right, f.phase, 10, squash_q8, pitch);
 }
 
 void DrawAll() {

@@ -173,21 +173,26 @@ static int Isqrt(int n) {
     return x;
 }
 
-Rect blit_tilt(const Sprite* sprite, int dx, int dy, int lean_q8) {
+Rect blit_tilt(const Sprite* sprite, int dx, int dy, int lean_q8, int scale) {
     if (sprite == nullptr || sprite->rgb == nullptr) {
         return {};
     }
+    if (scale < 1) {
+        scale = 1;
+    }
     const int sw = sprite->w;
     const int sh = sprite->h;
+    const int vw = sw * scale;
+    const int vh = sh * scale;
     const int hyp = Isqrt(256 * 256 + lean_q8 * lean_q8);
     const int cos_q15 = hyp > 0 ? (256 * 32768) / hyp : 32768;
     const int sin_q15 = hyp > 0 ? (lean_q8 * 32768) / hyp : 0;
     const int abs_c = cos_q15 < 0 ? -cos_q15 : cos_q15;
     const int abs_s = sin_q15 < 0 ? -sin_q15 : sin_q15;
-    const int out_w = ((sw * abs_c + sh * abs_s) >> 15) + 2;
-    const int out_h = ((sw * abs_s + sh * abs_c) >> 15) + 2;
-    const int cx = dx + sw / 2;
-    const int cy = dy + sh / 2;
+    const int out_w = ((vw * abs_c + vh * abs_s) >> 15) + 2;
+    const int out_h = ((vw * abs_s + vh * abs_c) >> 15) + 2;
+    const int cx = dx + vw / 2;
+    const int cy = dy + vh / 2;
     const int ox = cx - out_w / 2;
     const int oy = cy - out_h / 2;
     const int src_cx = sw / 2;
@@ -205,8 +210,8 @@ Rect blit_tilt(const Sprite* sprite, int dx, int dy, int lean_q8) {
                 continue;
             }
             const int rx = xx - cx;
-            const int sx = src_cx + ((rx * cos_q15 + ry * sin_q15) >> 15);
-            const int sy = src_cy + ((-rx * sin_q15 + ry * cos_q15) >> 15);
+            const int sx = src_cx + (((rx * cos_q15 + ry * sin_q15) >> 15) / scale);
+            const int sy = src_cy + (((-rx * sin_q15 + ry * cos_q15) >> 15) / scale);
             if ((unsigned)sx >= static_cast<unsigned>(sw) || (unsigned)sy >= static_cast<unsigned>(sh)) {
                 continue;
             }

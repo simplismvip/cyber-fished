@@ -21,6 +21,7 @@ Rect blit_shear(const struct Sprite* sprite, int dx, int dy, int phase, int amp)
 Rect blit_image(const struct Sprite* sprite, int dx, int dy);
 
 // lean_q8：每上升 256 像素横向偏移多少。正数时伞顶朝右，和斜着上浮的方向一致。
-Rect blit_tilt(const struct Sprite* sprite, int dx, int dy, int lean_q8);
+// scale 为整数倍放大，1 是原图。
+Rect blit_tilt(const struct Sprite* sprite, int dx, int dy, int lean_q8, int scale = 1);
 
 void fill_ellipse(int cx, int cy, int rx, int ry, uint16_t color, int alpha);
