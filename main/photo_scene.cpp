@@ -25,9 +25,7 @@
 namespace {
 
 constexpr const char* kTag = "photo";
-constexpr int kSrc = PHOTO_W;
-constexpr int kScale = kScreenW / kSrc;
-constexpr int kScan = 60;
+constexpr int kScale = kScreenW / PHOTO_W;
 constexpr int kHeader = 12;
 constexpr int kPayload = PHOTO_W * PHOTO_H * 2;
 constexpr int kBlob = kHeader + kPayload;
@@ -39,9 +37,9 @@ constexpr int kPollMs = 5000;
 
 enum class Mode : uint8_t { Show, Wait, Message };
 
-uint8_t s_row[kScreenH];
-int s_band = -80;
 Mode s_mode = Mode::Show;
+// 照片是静态的，画进帧缓冲一次即可。离开、等待、提示都会把屏幕盖掉，回来再画。
+std::atomic<bool> s_drawn{false};
 char s_code[8] = {};
 char s_msg[24] = {};
 int64_t s_msg_until = 0;
@@ -50,25 +48,9 @@ std::atomic<bool> s_cancel{false};
 std::atomic<bool> s_task_busy{false};
 TaskHandle_t s_task = nullptr;
 
-// 堆上分配：静态 28KB 会挤占 DMA 区，导致 240x240 帧缓冲申请失败。
-// 只在照片场景里拿着这一份。离开场景就释放，再进来从闪存分区重新读。
-uint16_t* s_live = nullptr;
-bool s_has_live = false;
 bool s_store_failed = false;
-
-bool EnsureLiveBuffer() {
-    if (s_live != nullptr) {
-        return true;
-    }
-    s_live = static_cast<uint16_t*>(std::malloc(kPayload));
-    return s_live != nullptr;
-}
-
-void FreeLive() {
-    std::free(s_live);
-    s_live = nullptr;
-    s_has_live = false;
-}
+// 传图任务擦写分区时，主循环不要同时去读。
+std::atomic<bool> s_writing{false};
 
 const esp_partition_t* PhotoPart() {
     return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "photo");
@@ -101,19 +83,22 @@ bool HeaderOk(const uint8_t hdr[kHeader]) {
     return w == PHOTO_W && h == PHOTO_H;
 }
 
-// 擦掉分区里的那一张，再写新的。失败时内存里的旧图不动。
+// 擦掉分区里的那一张，再写新的。写失败时屏幕上仍是上一张，下次进入按闪存重画。
 bool WritePart(const void* data, size_t len) {
     const esp_partition_t* part = PhotoPart();
-    if (part == nullptr || part->size < kBlob || len > part->size) {
+    if (part == nullptr || part->size < static_cast<size_t>(kBlob) || len > part->size) {
         ESP_LOGE(kTag, "无照片分区");
         return false;
     }
+    s_writing = true;
     esp_err_t err = esp_partition_erase_range(part, 0, part->size);
     if (err != ESP_OK) {
+        s_writing = false;
         ESP_LOGE(kTag, "擦除照片失败 %s", esp_err_to_name(err));
         return false;
     }
     err = esp_partition_write(part, 0, data, len);
+    s_writing = false;
     if (err != ESP_OK) {
         ESP_LOGE(kTag, "写入照片失败 %s", esp_err_to_name(err));
         return false;
@@ -149,10 +134,10 @@ bool SeedDefault() {
 }
 
 // 分区是空的或内容损坏时才返回 true，调用方用出厂图补上。
-// 读失败、内存不够时返回 false，避免把已经存好的照片盖掉。
+// 读失败时返回 false，避免把已经存好的照片盖掉。
 bool SlotNeedsSeed() {
     const esp_partition_t* part = PhotoPart();
-    if (part == nullptr || part->size < kBlob) {
+    if (part == nullptr || part->size < static_cast<size_t>(kBlob)) {
         return false;
     }
     uint8_t hdr[kHeader];
@@ -162,84 +147,67 @@ bool SlotNeedsSeed() {
     if (!HeaderOk(hdr)) {
         return true;
     }
-    if (!EnsureLiveBuffer()) {
-        ESP_LOGE(kTag, "照片缓冲申请失败");
-        return false;
+    uint32_t crc = 0;
+    uint8_t buf[512];
+    size_t off = 0;
+    while (off < static_cast<size_t>(kPayload)) {
+        size_t n = static_cast<size_t>(kPayload) - off;
+        if (n > sizeof(buf)) {
+            n = sizeof(buf);
+        }
+        if (esp_partition_read(part, kHeader + off, buf, n) != ESP_OK) {
+            return false;
+        }
+        crc = esp_rom_crc32_le(crc, buf, n);
+        off += n;
     }
-    if (esp_partition_read(part, kHeader, s_live, kPayload) != ESP_OK) {
-        FreeLive();
-        return false;
-    }
-    const uint32_t got = esp_rom_crc32_le(0, reinterpret_cast<const uint8_t*>(s_live), kPayload);
-    if (got != HeaderCrc(hdr)) {
-        FreeLive();
-        return true;
-    }
-    s_has_live = true;
-    return false;
+    return crc != HeaderCrc(hdr);
 }
 
 void LoadOrSeed() {
-    if (s_live != nullptr) {
-        return;
-    }
     if (!SlotNeedsSeed()) {
         return;
     }
-    if (!SeedDefault()) {
+    SeedDefault();
+}
+
+void PaintRow(const uint16_t* line, int sy) {
+    uint16_t* fb = display_fb();
+    for (int s = 0; s < kScale; ++s) {
+        const int y = sy * kScale + s;
+        uint16_t* out = fb + static_cast<size_t>(y) * kScreenW;
+        for (int x = 0; x < kScreenW; ++x) {
+            out[x] = line[x / kScale];
+        }
+    }
+}
+
+void DrawPixels(const uint16_t* src) {
+    for (int sy = 0; sy < PHOTO_H; ++sy) {
+        PaintRow(src + sy * PHOTO_W, sy);
+    }
+}
+
+// 按行从闪存读进一行缓冲再放大。看照片时不再占那 28KB。
+void DrawStored() {
+    const esp_partition_t* part = PhotoPart();
+    uint8_t hdr[kHeader];
+    if (part == nullptr || esp_partition_read(part, 0, hdr, kHeader) != ESP_OK || !HeaderOk(hdr)) {
+        DrawPixels(photo);
+        s_drawn = true;
         return;
     }
-    SlotNeedsSeed();
-}
-
-uint16_t Dim565(uint16_t color, uint8_t k) {
-    const uint16_t r = (color >> 11) & 0x1F;
-    const uint16_t g = (color >> 5) & 0x3F;
-    const uint16_t b = color & 0x1F;
-    return static_cast<uint16_t>(((r * k / 255) << 11) | ((g * k / 255) << 5) | (b * k / 255));
-}
-
-void BuildRows() {
-    for (int y = 0; y < kScreenH; ++y) {
-        int m = (y & 1) != 0 ? 255 - kScan * 218 / 255 : 255;
-        int d = y - s_band;
-        if (d < 0) {
-            d = -d;
+    uint16_t line[PHOTO_W];
+    for (int sy = 0; sy < PHOTO_H; ++sy) {
+        const size_t off = kHeader + static_cast<size_t>(sy) * PHOTO_W * sizeof(uint16_t);
+        if (esp_partition_read(part, off, line, sizeof(line)) != ESP_OK) {
+            DrawPixels(photo);
+            s_drawn = true;
+            return;
         }
-        if (d < 70) {
-            m += (70 - d) * 41 / 70;
-        }
-        const int e = y < kScreenH / 2 ? y : (kScreenH - 1 - y);
-        if (e < 18) {
-            m = m * (90 + e * 9) / 240;
-        }
-        if (m > 255) {
-            m = 255;
-        } else if (m < 0) {
-            m = 0;
-        }
-        s_row[y] = static_cast<uint8_t>(m);
+        PaintRow(line, sy);
     }
-}
-
-void DrawCrt(const uint16_t* src) {
-    BuildRows();
-    uint16_t* fb = display_fb();
-    for (int sy = 0; sy < kSrc; ++sy) {
-        const uint16_t* line = &src[sy * kSrc];
-        for (int s = 0; s < kScale; ++s) {
-            const int y = sy * kScale + s;
-            const uint8_t k = s_row[y];
-            uint16_t* out = fb + y * kScreenW;
-            for (int x = 0; x < kScreenW; ++x) {
-                out[x] = Dim565(line[x >> 1], k);
-            }
-        }
-    }
-    s_band += 2;
-    if (s_band > kScreenH + 80) {
-        s_band = -80;
-    }
+    s_drawn = true;
 }
 
 void CenterText(int y, const char* text, int size, uint16_t color) {
@@ -363,18 +331,12 @@ bool ParsePh24(const uint8_t* blob, int len) {
     if (s_cancel.load() || !BlobValid(blob, len) || s_cancel.load()) {
         return false;
     }
-    // 先换闪存。这段时间内存里仍是上一张，写失败也不改它。
+    // 先写入闪存。失败时不改屏幕，下次进入仍按闪存里的那张来画。
     if (!WritePart(blob, kBlob)) {
         s_store_failed = true;
         return false;
     }
-    if (!EnsureLiveBuffer()) {
-        ESP_LOGE(kTag, "照片缓冲申请失败");
-        s_store_failed = true;
-        return false;
-    }
-    std::memcpy(s_live, blob + kHeader, kPayload);
-    s_has_live = true;
+    s_drawn = false;
     ESP_LOGW(kTag, "照片已写入闪存");
     return true;
 }
@@ -571,11 +533,7 @@ void photo_on_enter() {
 }
 
 void photo_release() {
-    // 收图任务还在写这块缓冲时不能放。它结束后下一帧会再进来释放。
-    if (s_task_busy.load() || s_live == nullptr) {
-        return;
-    }
-    FreeLive();
+    s_drawn = false;
 }
 
 void photo_cancel() {
@@ -594,6 +552,7 @@ void photo_frame(float dt_sec) {
     const uint16_t gold = Rgb565(230, 190, 110);
 
     if (s_mode == Mode::Message) {
+        s_drawn = false;
         FillBlack();
         CenterText(104, s_msg, 0, white);
         display_flush_full();
@@ -604,6 +563,7 @@ void photo_frame(float dt_sec) {
     }
 
     if (s_mode == Mode::Wait) {
+        s_drawn = false;
         FillBlack();
         CenterText(48, "等待传图", 0, label);
         if (s_code[0]) {
@@ -616,6 +576,10 @@ void photo_frame(float dt_sec) {
         return;
     }
 
-    DrawCrt((s_has_live && s_live != nullptr) ? s_live : photo);
+    // 分区正在擦写时先不读，下一帧再画，避免读到一半的数据。
+    if (s_writing || s_drawn) {
+        return;
+    }
+    DrawStored();
     display_flush_full();
 }
