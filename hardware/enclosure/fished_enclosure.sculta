@@ -1,0 +1,67 @@
+# fished 外壳。坐标与载板一致：原点在板左上角，X 向右，Y 向下，Z 向上（屏幕朝上）。
+# 底座带四条腿，打印时底板悬空，需要支撑。顶盖止口插进底座，开窗 32×32。
+units("mm")
+
+board = 50
+gap = 0.4
+wall = 2
+outer = board + 2 * (wall + gap)
+inner = board + 2 * gap
+leg = 4
+floor_t = 2
+back_h = 5
+pcb_t = 1.6
+front_h = 5.5
+lid_t = 2
+lip_h = 1.5
+lip_t = 1.5
+lip_gap = 0.2
+corner_r = 2
+corner_segs = 8
+
+z_floor0 = leg
+z_floor1 = leg + floor_t
+z_pcb0 = z_floor1 + back_h
+z_pcb1 = z_pcb0 + pcb_t
+z_top = z_pcb1 + front_h
+
+cx = board / 2
+cy = board / 2
+outer0 = -(wall + gap)
+outer1 = board + wall + gap
+
+_body = box(outer, outer, z_top - z_floor0, at=(cx, cy, (z_floor0 + z_top) / 2)) | bevel(vertical, corner_r, segs=corner_segs)
+_cavity = box(inner, inner, z_top - z_floor1 + 2, at=(cx, cy, z_floor1 + (z_top - z_floor1 + 2) / 2))
+_leg_h = leg + 0.2
+_legs = box(8, 8, _leg_h, at=(outer0 + 4, outer0 + 4, _leg_h / 2)) | bevel(vertical, corner_r, segs=corner_segs) | add(box(8, 8, _leg_h, at=(outer1 - 4, outer0 + 4, _leg_h / 2)) | bevel(vertical, corner_r, segs=corner_segs)) | add(box(8, 8, _leg_h, at=(outer0 + 4, outer1 - 4, _leg_h / 2)) | bevel(vertical, corner_r, segs=corner_segs)) | add(box(8, 8, _leg_h, at=(outer1 - 4, outer1 - 4, _leg_h / 2)) | bevel(vertical, corner_r, segs=corner_segs))
+
+_usb = box(13, wall + gap + 2, 7.5, at=(25, outer0 + (wall + gap) / 2, z_pcb0 - 7.5 / 2))
+_boot = box(5, wall + gap + 2, front_h + 1, at=(25, outer1 - (wall + gap) / 2, z_pcb1 + (front_h + 1) / 2))
+_mic = cyl(2.75, floor_t + 0.8, segs=48, at=(11.5, 31.69, z_floor0 + floor_t / 2))
+_slot_z = z_floor0 + floor_t / 2
+_slots = box(2.5, 8, floor_t + 0.8, at=[(34, 41, _slot_z), (39, 41, _slot_z), (44, 41, _slot_z)])
+
+_posts = cyl(2.5, 5.1, segs=48, at=(2.5, 2.5, 8.45)) | add(cyl(2.5, 5.1, segs=48, at=(47.5, 2.5, 8.45))) | add(cyl(2.5, 5.1, segs=48, at=(2.5, 47.5, 8.45))) | add(box(3.6, 3.6, 5.1, at=(48.8, 48.8, 8.45)))
+_screws = cyl(0.85, 4.4, segs=32, at=(2.5, 2.5, 9.1)) | add(cyl(0.85, 4.4, segs=32, at=(47.5, 2.5, 9.1))) | add(cyl(0.85, 4.4, segs=32, at=(2.5, 47.5, 9.1)))
+
+base = _body
+    | add(_legs)
+    | cut(_cavity)
+    | cut(_usb)
+    | cut(_boot)
+    | cut(_mic)
+    | cut(_slots)
+    | add(_posts)
+    | cut(_screws)
+    | mat("pla_base", color=(0.92, 0.90, 0.84), roughness=0.6)
+
+_plate = box(outer, outer, lid_t, at=(cx, cy, z_top + lid_t / 2)) | bevel(vertical, corner_r, segs=corner_segs) | bevel(top_rim, 0.6, segs=4)
+_lip = box(inner - 2 * lip_gap, inner - 2 * lip_gap, lip_h + 0.2, at=(cx, cy, z_top - lip_h / 2 + 0.1))
+_lip_hole = box(inner - 2 * (lip_gap + lip_t), inner - 2 * (lip_gap + lip_t), lip_h + 0.4, at=(cx, cy, z_top - lip_h / 2))
+_window = box(32, 32, lid_t + 1, at=(25, 25, z_top + lid_t / 2))
+
+lid = _plate
+    | add(_lip)
+    | cut(_lip_hole)
+    | cut(_window)
+    | mat("pla_lid", color=(0.96, 0.94, 0.90), roughness=0.55)
