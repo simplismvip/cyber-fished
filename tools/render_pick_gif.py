@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""候选效果预览：穿梭隧道、合成器地平线、激光。先出 GIF，不进固件。"""
+"""场景预览。律动条声环写入 preview/bars.gif。"""
 
 from __future__ import annotations
 
@@ -363,11 +363,10 @@ def render_ring() -> list[Image.Image]:
 
 
 def main() -> None:
-    if len(sys.argv) > 1 and sys.argv[1] == "ring":
-        save_gif(render_ring(), PREVIEW / "ring.gif")
+    if len(sys.argv) > 1 and sys.argv[1] in ("ring", "bars"):
+        save_gif(render_ring(), PREVIEW / "bars.gif")
         return
     save_gif(render_warp(), PREVIEW / "warp.gif")
-    save_gif(render_grid(), PREVIEW / "grid.gif")
     save_gif(render_laser(), PREVIEW / "laser.gif")
 
 

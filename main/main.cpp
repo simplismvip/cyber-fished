@@ -294,6 +294,9 @@ extern "C" void app_main(void) {
         }
 #endif
 
+        if (scene != 4) {
+            flame_release();
+        }
         if (scene == 0) {
             tank_frame(dt, entered);
         } else if (scene == 1) {

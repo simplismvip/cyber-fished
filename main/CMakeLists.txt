@@ -15,6 +15,7 @@ idf_component_register(
         "bars_scene.cpp"
         "mic.cpp"
         "flame_scene.cpp"
+        "campfire_fx.c"
         "solar_scene.cpp"
         "firework_scene.cpp"
         "firefly_scene.cpp"
