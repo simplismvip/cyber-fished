@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "main" / "generated"
 FONT_PATH = "/System/Library/Fonts/STHeiti Light.ttc"
+FONT_MEDIUM = "/System/Library/Fonts/STHeiti Medium.ttc"
 W = H = 240
 
 # 与 main/assets.hpp 里的 SpriteId 顺序一致
@@ -484,14 +485,20 @@ def render_font():
     groups = [
         # 分组 0：配网场景的「配网成功重启长开打始功…」和「打开 192.168.4.1」用到的数字与点
         (0, 22, "时间温度湿度未联网短按切换场景对时中等待传图取消接收已超配置服务器连不上完成"
-               "配网成功重启长开打始功…0123456789. BOOT Fished-ABCDEF"),
-        (1, 32, "0123456789:.-°C%配网成功"),
-        (2, 64, "0123456789:配网"),
-        (3, 40, "新年快乐生日"),
+               "配网成功重启长开打始功…0123456789. BOOT Fished-ABCDEF", FONT_PATH, 0),
+        (1, 32, "0123456789:.-°C%配网成功", FONT_PATH, 0),
+        (2, 64, "0123456789:配网", FONT_PATH, 0),
+        (3, 40, "新年快乐生日", FONT_PATH, 0),
+        # 信息页：日期、粗时钟、小标题、粗数字、小单位。index 1 是黑体-简。
+        (4, 16, "0123456789年月日", FONT_PATH, 1),
+        (5, 48, "0123456789:-", FONT_MEDIUM, 1),
+        (6, 14, "温度湿度", FONT_PATH, 1),
+        (7, 26, "0123456789.-", FONT_MEDIUM, 1),
+        (8, 15, "°C%", FONT_PATH, 1),
     ]
     glyphs = []
-    for size_id, px, chars in groups:
-        font = ImageFont.truetype(FONT_PATH, px, index=0)
+    for size_id, px, chars, path, index in groups:
+        font = ImageFont.truetype(path, px, index=index)
         ascent, descent = font.getmetrics()
         canvas_h = ascent + descent
         seen = set()

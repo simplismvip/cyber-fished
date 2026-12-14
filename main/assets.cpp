@@ -26,10 +26,8 @@ struct Glyph {
     const uint8_t* bits = nullptr;
 };
 
-// 容量必须覆盖 font.bin 的全部字形（当前 108 个），留出后续加字的余量。
-// 原来写死 64：字形按分组顺序排列，前 64 个几乎全是分组 0 的小字，
-// 分组 1/2/3（大时钟、温湿度、倒计时）整组被静默丢弃，屏幕上直接空白。
-constexpr int kMaxGlyphs = 160;
+// 容量必须盖住 font.bin 的全部字形。信息页又加了日期、粗时钟和单位。
+constexpr int kMaxGlyphs = 220;
 Glyph s_glyphs[kMaxGlyphs];
 int s_glyph_count = 0;
 
@@ -154,6 +152,21 @@ int font_measure(const char* utf8, int size) {
         width += g != nullptr ? g->advance : AdvanceOf(size);
     }
     return width;
+}
+
+int font_line_height(const char* utf8, int size) {
+    const char* s = utf8;
+    while (s != nullptr && *s != 0) {
+        const uint32_t cp = NextCp(s);
+        if (cp == ' ') {
+            continue;
+        }
+        const Glyph* g = FindGlyph(cp, size);
+        if (g != nullptr) {
+            return g->h;
+        }
+    }
+    return 0;
 }
 
 void font_draw(int x, int y, const char* utf8, int size, uint16_t color) {

@@ -31,5 +31,6 @@ void assets_init();
 const Sprite* assets_sprite(int id);
 
 int font_measure(const char* utf8, int size);
+int font_line_height(const char* utf8, int size);
 void font_draw(int x, int y, const char* utf8, int size, uint16_t color);
 void font_draw_pop(const char* utf8, int size, int cx, int cy, uint16_t color, int scale_q8, int spread);

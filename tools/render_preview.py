@@ -210,14 +210,12 @@ def main():
     info = dim.copy()
     label = (170, 214, 226)
     white = (245, 248, 252)
-    center(info, font, 8, "时间", 0, label)
-    center(info, font, 30, "10:32", 2, white)
-    center(info, font, 100, "2026-12-11", 1, white)
+    center(info, font, 30, "14:30", 2, white)
+    center(info, font, 100, "2026-12-14", 1, white)
     draw_text(info, font, 16, 148, "温度", 0, label)
-    draw_text(info, font, 96, 140, "26.4°C", 1, white)
+    draw_text(info, font, 96, 140, "23.5°C", 1, white)
     draw_text(info, font, 16, 184, "湿度", 0, label)
     draw_text(info, font, 96, 176, "48%", 1, white)
-    center(info, font, 214, "长按 BOOT 切换", 0, label)
     save(info, "info.png")
 
 
