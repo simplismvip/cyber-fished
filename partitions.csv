@@ -1,8 +1,10 @@
 # 4MB 闪存。NVS、PHY 的地址和原来一样，已保存的 Wi-Fi 和场景号不用擦。
 # 两块应用程序分区一样大，留给以后 OTA：正在运行的一块不动，新固件写进另一块。
+# photo 在表尾空档里，只存一张 120×120 照片。出厂图第一次写入，之后上传覆盖。
 # Name,     Type, SubType, Offset,   Size,     Flags
 nvs,        data, nvs,     0x9000,   0x6000,
 phy_init,   data, phy,     0xF000,   0x1000,
 ota_0,      app,  ota_0,   0x10000,  0x1F0000,
 ota_1,      app,  ota_1,   0x200000, 0x1F0000,
 otadata,    data, ota,     0x3F0000, 0x2000,
+photo,      data, undefined, 0x3F2000, 0x8000,

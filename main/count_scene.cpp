@@ -266,6 +266,11 @@ void Run(float dt_sec, bool entered, bool birth) {
 
 }  // namespace
 
+void count_release() {
+    std::free(s_sparks);
+    s_sparks = nullptr;
+}
+
 void count_year_frame(float dt_sec, bool entered) { Run(dt_sec, entered, false); }
 
 void count_birth_frame(float dt_sec, bool entered) { Run(dt_sec, entered, true); }

@@ -226,6 +226,12 @@ void Draw() {
 
 }  // namespace
 
+void firework_release() {
+    std::free(s_motes);
+    s_motes = nullptr;
+    s_ready = false;
+}
+
 void firework_frame(float dt_sec) {
     (void)dt_sec;
     if (!EnsureBuf()) {

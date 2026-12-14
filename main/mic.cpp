@@ -168,6 +168,11 @@ void mic_poll(float dt_sec) {
     }
 }
 
+void mic_release() {
+    Stop();
+    s_mode = Mode::Idle;
+}
+
 bool mic_live() {
     return s_mode == Mode::Live;
 }

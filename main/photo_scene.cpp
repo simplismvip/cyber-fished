@@ -10,6 +10,7 @@
 #include <esp_http_client.h>
 #include <esp_log.h>
 #include <esp_mac.h>
+#include <esp_partition.h>
 #include <esp_rom_crc.h>
 #include <esp_timer.h>
 
@@ -50,8 +51,10 @@ std::atomic<bool> s_task_busy{false};
 TaskHandle_t s_task = nullptr;
 
 // 堆上分配：静态 28KB 会挤占 DMA 区，导致 240x240 帧缓冲申请失败。
+// 只在照片场景里拿着这一份。离开场景就释放，再进来从闪存分区重新读。
 uint16_t* s_live = nullptr;
 bool s_has_live = false;
+bool s_store_failed = false;
 
 bool EnsureLiveBuffer() {
     if (s_live != nullptr) {
@@ -59,6 +62,134 @@ bool EnsureLiveBuffer() {
     }
     s_live = static_cast<uint16_t*>(std::malloc(kPayload));
     return s_live != nullptr;
+}
+
+void FreeLive() {
+    std::free(s_live);
+    s_live = nullptr;
+    s_has_live = false;
+}
+
+const esp_partition_t* PhotoPart() {
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "photo");
+}
+
+void FillHeader(uint8_t hdr[kHeader], const uint8_t* payload) {
+    std::memcpy(hdr, "PH24", 4);
+    hdr[4] = static_cast<uint8_t>(PHOTO_W & 0xFF);
+    hdr[5] = static_cast<uint8_t>((PHOTO_W >> 8) & 0xFF);
+    hdr[6] = static_cast<uint8_t>(PHOTO_H & 0xFF);
+    hdr[7] = static_cast<uint8_t>((PHOTO_H >> 8) & 0xFF);
+    const uint32_t crc = esp_rom_crc32_le(0, payload, kPayload);
+    hdr[8] = static_cast<uint8_t>(crc & 0xFF);
+    hdr[9] = static_cast<uint8_t>((crc >> 8) & 0xFF);
+    hdr[10] = static_cast<uint8_t>((crc >> 16) & 0xFF);
+    hdr[11] = static_cast<uint8_t>((crc >> 24) & 0xFF);
+}
+
+uint32_t HeaderCrc(const uint8_t hdr[kHeader]) {
+    return static_cast<uint32_t>(hdr[8]) | (static_cast<uint32_t>(hdr[9]) << 8) |
+           (static_cast<uint32_t>(hdr[10]) << 16) | (static_cast<uint32_t>(hdr[11]) << 24);
+}
+
+bool HeaderOk(const uint8_t hdr[kHeader]) {
+    if (std::memcmp(hdr, "PH24", 4) != 0) {
+        return false;
+    }
+    const uint16_t w = static_cast<uint16_t>(hdr[4] | (hdr[5] << 8));
+    const uint16_t h = static_cast<uint16_t>(hdr[6] | (hdr[7] << 8));
+    return w == PHOTO_W && h == PHOTO_H;
+}
+
+// 擦掉分区里的那一张，再写新的。失败时内存里的旧图不动。
+bool WritePart(const void* data, size_t len) {
+    const esp_partition_t* part = PhotoPart();
+    if (part == nullptr || part->size < kBlob || len > part->size) {
+        ESP_LOGE(kTag, "无照片分区");
+        return false;
+    }
+    esp_err_t err = esp_partition_erase_range(part, 0, part->size);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "擦除照片失败 %s", esp_err_to_name(err));
+        return false;
+    }
+    err = esp_partition_write(part, 0, data, len);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "写入照片失败 %s", esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+bool SeedDefault() {
+    uint8_t hdr[kHeader];
+    FillHeader(hdr, reinterpret_cast<const uint8_t*>(photo));
+    const esp_partition_t* part = PhotoPart();
+    if (part == nullptr || part->size < kBlob) {
+        ESP_LOGE(kTag, "无照片分区");
+        return false;
+    }
+    esp_err_t err = esp_partition_erase_range(part, 0, part->size);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "擦除照片失败 %s", esp_err_to_name(err));
+        return false;
+    }
+    err = esp_partition_write(part, 0, hdr, kHeader);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "写入照片失败 %s", esp_err_to_name(err));
+        return false;
+    }
+    err = esp_partition_write(part, kHeader, photo, kPayload);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "写入照片失败 %s", esp_err_to_name(err));
+        return false;
+    }
+    ESP_LOGW(kTag, "已写入出厂照片");
+    return true;
+}
+
+// 分区是空的或内容损坏时才返回 true，调用方用出厂图补上。
+// 读失败、内存不够时返回 false，避免把已经存好的照片盖掉。
+bool SlotNeedsSeed() {
+    const esp_partition_t* part = PhotoPart();
+    if (part == nullptr || part->size < kBlob) {
+        return false;
+    }
+    uint8_t hdr[kHeader];
+    if (esp_partition_read(part, 0, hdr, kHeader) != ESP_OK) {
+        return false;
+    }
+    if (!HeaderOk(hdr)) {
+        return true;
+    }
+    if (!EnsureLiveBuffer()) {
+        ESP_LOGE(kTag, "照片缓冲申请失败");
+        return false;
+    }
+    if (esp_partition_read(part, kHeader, s_live, kPayload) != ESP_OK) {
+        FreeLive();
+        return false;
+    }
+    const uint32_t got = esp_rom_crc32_le(0, reinterpret_cast<const uint8_t*>(s_live), kPayload);
+    if (got != HeaderCrc(hdr)) {
+        FreeLive();
+        return true;
+    }
+    s_has_live = true;
+    return false;
+}
+
+void LoadOrSeed() {
+    if (s_live != nullptr) {
+        return;
+    }
+    if (!SlotNeedsSeed()) {
+        return;
+    }
+    if (!SeedDefault()) {
+        return;
+    }
+    SlotNeedsSeed();
 }
 
 uint16_t Dim565(uint16_t color, uint8_t k) {
@@ -212,36 +343,39 @@ bool HttpExchange(const char* url, esp_http_client_method_t method, const char* 
     return err == ESP_OK;
 }
 
-bool ParsePh24(const uint8_t* blob, int len) {
-    // 取消后才到达的图片直接丢弃，别把已取消会话的结果写进显示缓冲。
-    if (s_cancel.load()) {
-        return false;
-    }
-    if (len < kBlob || std::memcmp(blob, "PH24", 4) != 0) {
-        return false;
-    }
-    const uint16_t w = static_cast<uint16_t>(blob[4] | (blob[5] << 8));
-    const uint16_t h = static_cast<uint16_t>(blob[6] | (blob[7] << 8));
-    if (w != PHOTO_W || h != PHOTO_H) {
+bool BlobValid(const uint8_t* blob, int len) {
+    if (len < kBlob || !HeaderOk(blob)) {
         return false;
     }
     // 头部偏移 8 是小端 CRC32，覆盖其后 kPayload 字节。服务端用 zlib.crc32 生成，
     // esp_rom_crc32_le 与其算法一致（miniz 的 mz_crc32 就是映射到这个 ROM 函数）。
-    const uint32_t want = static_cast<uint32_t>(blob[8]) |
-                          (static_cast<uint32_t>(blob[9]) << 8) |
-                          (static_cast<uint32_t>(blob[10]) << 16) |
-                          (static_cast<uint32_t>(blob[11]) << 24);
     const uint32_t got = esp_rom_crc32_le(0, blob + kHeader, kPayload);
-    if (want != got) {
-        ESP_LOGE(kTag, "crc mismatch want=%08x got=%08x", static_cast<unsigned>(want),
+    if (HeaderCrc(blob) != got) {
+        ESP_LOGE(kTag, "crc mismatch want=%08x got=%08x", static_cast<unsigned>(HeaderCrc(blob)),
                  static_cast<unsigned>(got));
         return false;
     }
+    return true;
+}
+
+bool ParsePh24(const uint8_t* blob, int len) {
+    // 取消后才到达的图片直接丢弃，别盖掉闪存里的那一张。
+    if (s_cancel.load() || !BlobValid(blob, len) || s_cancel.load()) {
+        return false;
+    }
+    // 先换闪存。这段时间内存里仍是上一张，写失败也不改它。
+    if (!WritePart(blob, kBlob)) {
+        s_store_failed = true;
+        return false;
+    }
     if (!EnsureLiveBuffer()) {
+        ESP_LOGE(kTag, "照片缓冲申请失败");
+        s_store_failed = true;
         return false;
     }
     std::memcpy(s_live, blob + kHeader, kPayload);
     s_has_live = true;
+    ESP_LOGW(kTag, "照片已写入闪存");
     return true;
 }
 
@@ -258,6 +392,7 @@ void CloseSession(const char* code) {
 
 void TransferTask(void*) {
     s_task_busy = true;
+    s_store_failed = false;
     char id[16] = {};
     DeviceId(id, sizeof(id));
 
@@ -384,6 +519,10 @@ void TransferTask(void*) {
         CloseSession(code);
         s_code[0] = 0;
         s_mode = Mode::Show;
+    } else if (s_store_failed) {
+        CloseSession(code);
+        s_code[0] = 0;
+        ShowMessage("保存失败", 2500);
     } else {
         CloseSession(code);
         s_code[0] = 0;
@@ -422,6 +561,21 @@ void photo_begin_wait() {
         s_mode = Mode::Show;
         ShowMessage("连不上", 2500);
     }
+}
+
+void photo_on_enter() {
+    if (s_task_busy.load()) {
+        return;
+    }
+    LoadOrSeed();
+}
+
+void photo_release() {
+    // 收图任务还在写这块缓冲时不能放。它结束后下一帧会再进来释放。
+    if (s_task_busy.load() || s_live == nullptr) {
+        return;
+    }
+    FreeLive();
 }
 
 void photo_cancel() {

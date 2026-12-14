@@ -2,14 +2,10 @@
 
 #include "display.hpp"
 
-#include <cstdlib>
-#include <cstring>
-
 namespace {
 
 constexpr int kTw = 64;
 constexpr int kTh = 64;
-constexpr int kTn = kTw * kTh;
 constexpr int kTop = 6;
 constexpr int kBot = 60;
 constexpr int kBulbs = 36;
@@ -57,23 +53,15 @@ struct Flake {
 int16_t SinQ15(uint16_t angle) { return kSinQ15[static_cast<uint8_t>(angle >> 8)]; }
 
 uint32_t s_rng = 0x1234567;
-uint8_t* s_shape = nullptr;
-uint8_t* s_tint = nullptr;
-uint8_t* s_base_g = nullptr;
 Bulb s_bulbs[kBulbs];
 Flake s_flakes[kFlakes];
 uint16_t s_tick = 0;
-uint16_t s_breath = 0;
 bool s_ready = false;
 
-bool EnsureBuf() {
-    if (s_shape != nullptr) {
-        return true;
-    }
-    s_shape = static_cast<uint8_t*>(std::malloc(kTn));
-    s_tint = static_cast<uint8_t*>(std::malloc(kTn));
-    s_base_g = static_cast<uint8_t*>(std::malloc(kTn));
-    return s_shape && s_tint && s_base_g;
+uint8_t TintOf(int i) {
+    uint32_t x = static_cast<uint32_t>(i) * 0x45D9F3Bu;
+    x ^= x >> 16;
+    return static_cast<uint8_t>(x);
 }
 
 uint8_t Rnd8() {
@@ -83,10 +71,34 @@ uint8_t Rnd8() {
     return static_cast<uint8_t>(s_rng >> 16);
 }
 
-int HalfWidth(int y) {
+int BoughHalf(int y) {
+    if (y < kTop || y > kBot) {
+        return 0;
+    }
     const int t = y - kTop;
-    int hw = 1 + (t * 26) / (kBot - kTop);
-    hw += ((t & 3) < 2) ? 1 : -1;
+    const int span = kBot - kTop;
+    constexpr int kLayers = 5;
+    int layer = t * kLayers / span;
+    if (layer > kLayers - 1) {
+        layer = kLayers - 1;
+    }
+    const int start = layer * span / kLayers;
+    const int end = (layer + 1) * span / kLayers;
+    const int pos = t - start;
+    int lh = end - start;
+    if (lh < 1) {
+        lh = 1;
+    }
+    const int w0 = 1 + layer * 3;
+    const int w1 = 5 + layer * 5;
+    int hw = w0 + (w1 - w0) * pos / lh;
+    if (layer > 0 && pos < 2) {
+        hw = w0 - 1;
+        if (hw < 1) {
+            hw = 1;
+        }
+    }
+    hw += static_cast<int>(TintOf(y * 13 + 5) % 3) - 1;
     if (hw < 1) {
         hw = 1;
     }
@@ -112,30 +124,7 @@ void PlotCell(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
 void PlaceFlake(Flake& flake, bool from_top);
 
 void InitTree() {
-    if (!EnsureBuf()) {
-        return;
-    }
-    std::memset(s_shape, 0, kTn);
-    for (int y = kTop; y <= kBot; ++y) {
-        const int hw = HalfWidth(y);
-        for (int x = (kTw / 2) - hw; x <= (kTw / 2) + hw; ++x) {
-            if (x >= 0 && x < kTw) {
-                s_shape[y * kTw + x] = 1;
-            }
-        }
-    }
-    for (int y = kBot + 1; y < kTh; ++y) {
-        for (int x = (kTw / 2) - 2; x <= (kTw / 2) + 2; ++x) {
-            if (x >= 0 && x < kTw) {
-                s_shape[y * kTw + x] = 2;
-            }
-        }
-    }
-    for (int i = 0; i < kTn; ++i) {
-        s_tint[i] = Rnd8();
-        s_base_g[i] = static_cast<uint8_t>(18 + s_tint[i] / 8);
-    }
-
+    s_rng = 0x1234567;
     constexpr uint8_t kCol[4][3] = {
         {255, 214, 150},
         {255, 96, 72},
@@ -144,7 +133,7 @@ void InitTree() {
     };
     for (int i = 0; i < kBulbs; ++i) {
         const int y = kTop + 2 + (i * (kBot - kTop - 4)) / (kBulbs - 1);
-        const int hw = HalfWidth(y) - 1;
+        const int hw = BoughHalf(y) - 1;
         const int ang = (i * 65536 / 9) & 65535;
         const int dx = (static_cast<int32_t>(SinQ15(static_cast<uint16_t>(ang))) * hw) >> 15;
         int x = kTw / 2 + dx;
@@ -154,7 +143,6 @@ void InitTree() {
         if (x >= kTw) {
             x = kTw - 1;
         }
-        s_shape[y * kTw + x] = 0;
         s_bulbs[i].x = static_cast<uint8_t>(x);
         s_bulbs[i].y = static_cast<uint8_t>(y);
         s_bulbs[i].ph = static_cast<uint8_t>(i * 24);
@@ -227,14 +215,21 @@ void PlaceFlake(Flake& flake, bool newborn) {
 }
 
 void DrawTree() {
-    for (int i = 0; i < kTn; ++i) {
-        const uint8_t kind = s_shape[i];
-        if (kind == 1) {
-            const int16_t tw = SinQ15(static_cast<uint16_t>(s_tick * 3 + s_tint[i] * 256));
-            const int v = s_base_g[i] + (tw > 20000 ? 26 : 0);
-            PlotCell(i % kTw, i / kTw, static_cast<uint8_t>(v * 3 / 10), static_cast<uint8_t>(v + 26), static_cast<uint8_t>(v / 4));
-        } else if (kind == 2) {
-            PlotCell(i % kTw, i / kTw, 0x4E, 0x34, 0x1C);
+    for (int y = 0; y < kTh; ++y) {
+        const int hw = BoughHalf(y);
+        for (int x = 0; x < kTw; ++x) {
+            const bool trunk = y > kBot && y < kTh && (x >= kTw / 2 - 2 && x <= kTw / 2 + 2);
+            const bool leaf = hw > 0 && x >= kTw / 2 - hw && x <= kTw / 2 + hw;
+            if (trunk) {
+                PlotCell(x, y, 0x4E, 0x34, 0x1C);
+            } else if (leaf) {
+                const uint8_t tint = TintOf(y * kTw + x);
+                const int16_t tw = SinQ15(static_cast<uint16_t>(s_tick * 3 + tint * 256));
+                const int depth = x >= kTw / 2 ? x - kTw / 2 : kTw / 2 - x;
+                const int rim = depth * 18 / hw;
+                const int v = 18 + tint / 8 + rim + (tw > 20000 ? 26 : 0);
+                PlotCell(x, y, static_cast<uint8_t>(v * 3 / 10), static_cast<uint8_t>(v + 26), static_cast<uint8_t>(v / 4));
+            }
         }
     }
 
@@ -248,8 +243,8 @@ void DrawTree() {
 
     const int sx = kTw / 2;
     const int sy = kTop - 3;
-    const int16_t wave = SinQ15(s_breath);
-    const int star = 36 + ((static_cast<int>(wave) + 32767) * 220 >> 16);
+    const int phase = (s_tick >> 1) & 63;
+    const int star = phase < 10 ? 255 : (phase < 14 ? 150 : 42);
     for (int d = -2; d <= 2; ++d) {
         PlotCell(sx, sy + d, static_cast<uint8_t>(star), static_cast<uint8_t>(star * 3 / 4), static_cast<uint8_t>(star / 2));
         PlotCell(sx + d, sy, static_cast<uint8_t>(star), static_cast<uint8_t>(star * 3 / 4), static_cast<uint8_t>(star / 2));
@@ -285,11 +280,10 @@ void DrawTree() {
 
 }  // namespace
 
+void tree_release() { s_ready = false; }
+
 void tree_frame(float dt_sec) {
     (void)dt_sec;
-    if (!EnsureBuf()) {
-        return;
-    }
     if (!s_ready) {
         InitTree();
         s_ready = true;
@@ -297,6 +291,5 @@ void tree_frame(float dt_sec) {
     display_copy_bg(true);
     DrawTree();
     s_tick = static_cast<uint16_t>(s_tick + 3);
-    s_breath = static_cast<uint16_t>(s_breath + 1480);
     display_flush_full();
 }

@@ -7,6 +7,7 @@
 #include "info_scene.hpp"
 #include "tank.hpp"
 #include "bars_scene.hpp"
+#include "mic.hpp"
 #include "clock_scene.hpp"
 #include "count_scene.hpp"
 #include "photo_scene.hpp"
@@ -294,8 +295,23 @@ extern "C" void app_main(void) {
         }
 #endif
 
+        if (scene != 2) {
+            tree_release();
+        }
+        if (scene != 3) {
+            mic_release();
+        }
         if (scene != 4) {
             flame_release();
+        }
+        if (scene != 6) {
+            firework_release();
+        }
+        if (scene != 13 && scene != 14) {
+            count_release();
+        }
+        if (scene != kPhoto) {
+            photo_release();
         }
         if (scene == 0) {
             tank_frame(dt, entered);
@@ -326,6 +342,9 @@ extern "C" void app_main(void) {
         } else if (scene == 14) {
             count_birth_frame(dt, entered);
         } else if (scene == kPhoto) {
+            if (entered) {
+                photo_on_enter();
+            }
             photo_frame(dt);
         } else if (scene == kProvision) {
             provision_frame(entered);

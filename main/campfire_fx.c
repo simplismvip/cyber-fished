@@ -37,11 +37,11 @@
 
 /* ------------------------------------------------------------ 状态 */
 static uint8_t *s_field;
-static uint8_t  s_mask[LW * LH];
-static uint8_t  s_rnd[RND_N];
-static uint8_t  s_glow[GLO_N];
-static int16_t  s_wind[FH];
-static uint16_t s_pal[256];
+static uint8_t *s_mask;
+static uint8_t *s_rnd;
+static uint8_t *s_glow;
+static int16_t *s_wind;
+static uint16_t *s_pal;
 static uint32_t s_seed = 1;
 
 typedef struct {
@@ -50,7 +50,7 @@ typedef struct {
     int16_t a, l;      /* 年龄 / 寿命 */
 } spark_t;
 
-static spark_t s_spark[SPK_MAX];
+static spark_t *s_spark;
 
 /* Q12 正弦表：round(sin(2*pi*i/256)*4096)，init 时算会调 libm，这里直接常量 */
 static const int16_t S_SIN[256] = {
@@ -187,7 +187,7 @@ static void bake_logs(void)
         { 10, 36, 116, 37, 7 }
     };
 
-    memset(s_mask, 0, sizeof(s_mask));
+    memset(s_mask, 0, LW * LH);
 
     for (int li = 0; li < 3; li++) {
         const int dx = L[li].bx - L[li].ax, dy = L[li].by - L[li].ay;
@@ -254,6 +254,37 @@ void cf_default_cfg(cf_cfg_t *c)
 
 static int s_tables;
 
+static void free_tables(void)
+{
+    free(s_mask);
+    free(s_rnd);
+    free(s_glow);
+    free(s_wind);
+    free(s_pal);
+    free(s_spark);
+    s_mask = NULL;
+    s_rnd = NULL;
+    s_glow = NULL;
+    s_wind = NULL;
+    s_pal = NULL;
+    s_spark = NULL;
+}
+
+static int alloc_tables(void)
+{
+    s_mask = (uint8_t *)malloc(LW * LH);
+    s_rnd = (uint8_t *)malloc(RND_N);
+    s_glow = (uint8_t *)malloc(GLO_N);
+    s_wind = (int16_t *)malloc(sizeof(int16_t) * FH);
+    s_pal = (uint16_t *)malloc(sizeof(uint16_t) * 256);
+    s_spark = (spark_t *)malloc(sizeof(spark_t) * SPK_MAX);
+    if (!s_mask || !s_rnd || !s_glow || !s_wind || !s_pal || !s_spark) {
+        free_tables();
+        return 0;
+    }
+    return 1;
+}
+
 static void init_tables(void)
 {
     uint32_t s = 2463534242u;
@@ -281,6 +312,9 @@ static void reset_sparks(void)
 int cf_acquire(void)
 {
     if (!s_tables) {
+        if (!alloc_tables()) {
+            return 0;
+        }
         init_tables();
     }
     if (s_field) {
@@ -299,6 +333,8 @@ void cf_release(void)
 {
     free(s_field);
     s_field = NULL;
+    free_tables();
+    s_tables = 0;
 }
 
 /* ------------------------------------------------------------ 热场推进 */
