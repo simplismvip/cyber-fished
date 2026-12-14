@@ -13,6 +13,7 @@ idf_component_register(
         "info_scene.cpp"
         "tree_scene.cpp"
         "bars_scene.cpp"
+        "mic.cpp"
         "flame_scene.cpp"
         "solar_scene.cpp"
         "firework_scene.cpp"
@@ -21,7 +22,6 @@ idf_component_register(
         "rose_scene.cpp"
         "petal_scene.cpp"
         "clock_scene.cpp"
-        "heart_scene.cpp"
         "count_scene.cpp"
         "photo_scene.cpp"
         "provision_scene.cpp"
@@ -39,6 +39,7 @@ idf_component_register(
         esp_driver_spi
         esp_driver_gpio
         esp_driver_i2c
+        esp_driver_i2s
         esp_timer
         nvs_flash
         esp_wifi

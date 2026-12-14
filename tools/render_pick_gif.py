@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 
 from PIL import Image
@@ -284,7 +285,87 @@ def render_laser() -> list[Image.Image]:
     return out
 
 
+def wrap01(v: float) -> float:
+    return v % 1.0
+
+
+def kick(t: float) -> float:
+    down = math.exp(-wrap01(t * 2.05) * 7.0)
+    off = math.exp(-wrap01(t * 2.05 + 0.5) * 10.0) * 0.35
+    return min(1.0, down + off)
+
+
+def wave_sample(t: float, ang: float) -> float:
+    beat = kick(t)
+    bass = math.sin(ang * 3 + t * 3.2) * (0.25 + 0.75 * beat)
+    mid = math.sin(ang * 9 - t * 8.5) * (0.35 + 0.65 * beat)
+    high = math.sin(ang * 21 + t * 17.0) * (0.2 + 0.5 * beat)
+    return bass * 0.42 + mid * 0.36 + high * 0.22
+
+
+def ring_points(t: float) -> list[tuple[float, float]]:
+    n = 120
+    base = 82.0
+    amp = 16.0
+    spin = t * 0.55
+    pts = []
+    for i in range(n):
+        ang = i / n * math.tau + spin
+        radius = base + wave_sample(t, ang) * amp
+        pts.append((120 + math.cos(ang) * radius, 120 + math.sin(ang) * radius))
+    return pts
+
+
+def draw_ring(cv: Canvas, pts: list[tuple[float, float]], color: tuple[int, int, int], width: int) -> None:
+    n = len(pts)
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        line_add(cv, x0, y0, x1, y1, color, width)
+
+
+def fill_glow(cv: Canvas, radius: float, color: tuple[int, int, int], power: float) -> None:
+    rmax = int(radius)
+    if rmax < 1:
+        return
+    for y in range(-rmax, rmax + 1):
+        for x in range(-rmax, rmax + 1):
+            dist = math.hypot(x, y)
+            if dist > radius:
+                continue
+            u = 1.0 - dist / radius
+            k = int(255 * (u ** power))
+            cv.add(120 + x, 120 + y, color[0] * k // 255, color[1] * k // 255, color[2] * k // 255)
+
+
+def render_ring() -> list[Image.Image]:
+    cv = Canvas()
+    history: list[list[tuple[float, float]]] = []
+    out = []
+    for frame in range(FRAMES):
+        t = frame * 0.05
+        beat = kick(t)
+        cv.clear()
+        fill_glow(cv, 22 + beat * 28, (24, 70, 130), 2.2)
+        pts = ring_points(t)
+        history.append(pts)
+        if len(history) > 3:
+            history.pop(0)
+        if len(history) >= 3:
+            draw_ring(cv, history[0], (24, 70, 110), 2)
+        if len(history) >= 2:
+            draw_ring(cv, history[-2], (50, 150, 210), 2)
+        draw_ring(cv, pts, (90, 220, 255), 4)
+        draw_ring(cv, pts, (235, 255, 255), 1)
+        fill_glow(cv, 14 + beat * 34, (180, 245, 255), 1.6)
+        out.append(cv.image())
+    return out
+
+
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "ring":
+        save_gif(render_ring(), PREVIEW / "ring.gif")
+        return
     save_gif(render_warp(), PREVIEW / "warp.gif")
     save_gif(render_grid(), PREVIEW / "grid.gif")
     save_gif(render_laser(), PREVIEW / "laser.gif")

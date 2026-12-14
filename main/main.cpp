@@ -15,7 +15,6 @@
 #include "wifi_provision.hpp"
 #include "flame_scene.hpp"
 #include "firefly_scene.hpp"
-#include "heart_scene.hpp"
 #include "moon_scene.hpp"
 #include "petal_scene.hpp"
 #include "rose_scene.hpp"
@@ -78,8 +77,6 @@ const char* SceneName(uint8_t scene) {
             return "petal";
         case 11:
             return "clock";
-        case 12:
-            return "heart";
         case 13:
             return "year";
         case 14:
@@ -102,7 +99,7 @@ const char* SceneName(uint8_t scene) {
 uint8_t NextScene(uint8_t cur) {
     // 照片之后接新场景，配网留在轮播最后。
     constexpr uint8_t kCycle[] = {
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 17, 18, 19, 16,
+        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 14, 15, 17, 18, 19, 16,
     };
     constexpr int n = static_cast<int>(sizeof(kCycle));
     for (int i = 0; i < n; ++i) {
@@ -161,6 +158,11 @@ extern "C" void app_main(void) {
     ESP_LOGW(kTag, "SCENE_BENCH on: auto-cycle %u scenes", static_cast<unsigned>(kSceneCount));
 #else
     uint8_t scene = LoadScene();
+    // 12 是已去掉的爱心。编号留空，避免后面的场景号错位。
+    if (scene == 12) {
+        scene = 13;
+        SaveScene(scene);
+    }
     // 配网成功后场景号仍是 16，下次开机又停在「配网」。已经有凭证就回鱼缸。
     if (scene == kProvision && wifi_has_credentials()) {
         scene = 0;
@@ -299,7 +301,7 @@ extern "C" void app_main(void) {
         } else if (scene == 2) {
             tree_frame(dt);
         } else if (scene == 3) {
-            bars_frame(dt);
+            bars_frame(dt, entered);
         } else if (scene == 4) {
             flame_frame(dt);
         } else if (scene == 5) {
@@ -316,8 +318,6 @@ extern "C" void app_main(void) {
             petal_frame(dt);
         } else if (scene == 11) {
             clock_frame(dt);
-        } else if (scene == 12) {
-            heart_frame(dt);
         } else if (scene == 13) {
             count_year_frame(dt, entered);
         } else if (scene == 14) {

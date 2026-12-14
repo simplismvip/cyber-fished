@@ -46,7 +46,7 @@
 
 #define BOARD_BOOT_LONG_US 800000
 
-// INMP441 预留（转接板可空贴；固件尚未启用 I2S）
+// INMP441（转接板可空贴）。律动条读取 I2S，数据线持续为 0 就当没焊。
 #define BOARD_MIC_SCK_GPIO 0
 #define BOARD_MIC_WS_GPIO 1
 #define BOARD_MIC_SD_GPIO 5

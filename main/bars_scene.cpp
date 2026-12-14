@@ -1,137 +1,147 @@
 #include "bars_scene.hpp"
 
 #include "display.hpp"
+#include "fx.hpp"
+#include "mic.hpp"
 
 #include <cmath>
 
 namespace {
 
-constexpr int kCols = 16;
-constexpr int kRows = 14;
-constexpr int kCellW = 10;
-constexpr int kCellH = 8;
-constexpr int kGap = 3;
+constexpr int kN = 120;
 
-float s_level[kCols];
+struct Pt {
+    int16_t x;
+    int16_t y;
+};
 
-float Wrap01(float v) {
-    float r = std::fmod(v, 1.0f);
-    if (r < 0.0f) {
-        r += 1.0f;
+Pt s_hist[3][kN];
+int s_hist_n = 0;
+int s_slot = 0;
+float s_time = 0;
+
+int Isqrt(int n) {
+    if (n <= 0) {
+        return 0;
     }
-    return r;
+    int x = n;
+    int y = (x + 1) >> 1;
+    while (y < x) {
+        x = y;
+        y = (x + n / x) >> 1;
+    }
+    return x;
 }
 
 float Kick(float t) {
-    const float down = std::exp(-Wrap01(t * 2.05f) * 7.0f);
-    const float off = std::exp(-Wrap01(t * 2.05f + 0.5f) * 10.0f) * 0.35f;
-    return down + off;
+    const float phase = std::fmod(t * 2.05f, 1.0f);
+    const float down = std::exp(-phase * 7.0f);
+    const float off_phase = std::fmod(phase + 0.5f, 1.0f);
+    const float off = std::exp(-off_phase * 10.0f) * 0.35f;
+    const float k = down + off;
+    return k > 1.0f ? 1.0f : k;
 }
 
-float Target(float t, int i) {
-    const float mid = (kCols - 1) * 0.5f;
-    const float side = std::fabs((i - mid) / mid);
-    const float tw = std::sin(t * (6.0f + i * 0.73f) + i * 1.7f);
-    const float flick = tw > 0.0f ? tw * tw : 0.0f;
-    const float bass = Kick(t) * (1.0f - side * 0.45f);
-    float v = 0.12f + bass * 0.72f + flick * (0.22f + side * 0.5f);
-    if (v > 1.0f) {
-        v = 1.0f;
-    }
-    return v;
+void PointAt(Pt* pt, int ang, int sample) {
+    const int radius = 82 + sample * 16 / 127;
+    pt->x = static_cast<int16_t>(120 + Cos256(ang) * radius / 127);
+    pt->y = static_cast<int16_t>(120 + Sin256(ang) * radius / 127);
 }
 
-uint16_t CellColor(int row, bool lit, bool tip) {
-    if (!lit) {
-        return Rgb565(32, 28, 46);
+void BuildSynthetic(float t, int beat, Pt* pts) {
+    const int spin = static_cast<int>(t * 22.4f);
+    const int tb = static_cast<int>(t * 130.4f);
+    const int tm = static_cast<int>(t * 346.0f);
+    const int th = static_cast<int>(t * 692.0f);
+    const int env_b = 64 + beat * 192 / 255;
+    const int env_m = 90 + beat * 166 / 255;
+    const int env_h = 51 + beat * 128 / 255;
+    for (int i = 0; i < kN; ++i) {
+        const int ang = i * 256 / kN + spin;
+        int sample = Sin256(ang * 3 + tb) * env_b / 256 * 108 / 256;
+        sample += Sin256(ang * 9 - tm) * env_m / 256 * 92 / 256;
+        sample += Sin256(ang * 21 + th) * env_h / 256 * 56 / 256;
+        PointAt(&pts[i], ang, sample);
     }
-    const float t = static_cast<float>(row) / static_cast<float>(kRows - 1);
-    int r;
-    int g;
-    int b;
-    if (t < 0.5f) {
-        const float u = t / 0.5f;
-        r = static_cast<int>(70 + (168 - 70) * u);
-        g = static_cast<int>(196 + (64 - 196) * u);
-        b = static_cast<int>(255 + (230 - 255) * u);
-    } else {
-        const float u = (t - 0.5f) / 0.5f;
-        r = static_cast<int>(168 + (255 - 168) * u);
-        g = static_cast<int>(64 + (48 - 64) * u);
-        b = static_cast<int>(230 + (150 - 230) * u);
-    }
-    if (tip) {
-        r = r + (255 - r) / 3;
-        g = g + (255 - g) / 3;
-        b = b + (255 - b) / 3;
-    }
-    return Rgb565(static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b));
 }
 
-void FillRect(int x, int y, int w, int h, uint16_t color) {
-    if (w <= 0 || h <= 0) {
+void BuildLive(Pt* pts) {
+    int16_t wave[kN];
+    mic_wave(wave, kN);
+    for (int i = 0; i < kN; ++i) {
+        PointAt(&pts[i], i * 256 / kN, wave[i]);
+    }
+}
+
+void DrawGlow(int radius, int cr, int cg, int cb, bool soft) {
+    if (radius < 2) {
         return;
     }
-    if (x < 0) {
-        w += x;
-        x = 0;
-    }
-    if (y < 0) {
-        h += y;
-        y = 0;
-    }
-    if (x + w > kScreenW) {
-        w = kScreenW - x;
-    }
-    if (y + h > kScreenH) {
-        h = kScreenH - y;
-    }
-    if (w <= 0 || h <= 0) {
-        return;
-    }
-    uint16_t* fb = display_fb();
-    for (int row = 0; row < h; ++row) {
-        uint16_t* dst = fb + (y + row) * kScreenW + x;
-        for (int col = 0; col < w; ++col) {
-            dst[col] = color;
+    const int r2 = radius * radius;
+    for (int y = -radius; y <= radius; ++y) {
+        const int xspan = Isqrt(r2 - y * y);
+        for (int x = -xspan; x <= xspan; ++x) {
+            const int dist = Isqrt(x * x + y * y);
+            int u = (radius - dist) * 255 / radius;
+            if (u < 0) {
+                u = 0;
+            }
+            const int uu = u * u / 255;
+            const int k = soft ? (u + uu) / 2 : uu;
+            if (k <= 0) {
+                continue;
+            }
+            AddPlot(120 + x, 120 + y, Rgb565(static_cast<uint8_t>(cr * k / 255), static_cast<uint8_t>(cg * k / 255),
+                                             static_cast<uint8_t>(cb * k / 255)));
         }
+    }
+}
+
+void DrawRing(const Pt* pts, uint16_t color, int width) {
+    for (int i = 0; i < kN; ++i) {
+        const Pt& a = pts[i];
+        const Pt& b = pts[(i + 1) % kN];
+        AddLine(a.x, a.y, b.x, b.y, color, width);
     }
 }
 
 }  // namespace
 
-void bars_frame(float dt_sec) {
+void bars_frame(float dt_sec, bool entered) {
+    if (entered) {
+        s_hist_n = 0;
+        s_time = 0;
+        mic_on_enter();
+    }
     if (dt_sec > 0.1f) {
         dt_sec = 0.1f;
     }
-    static float s_time = 0;
     s_time += dt_sec;
-    display_copy_bg(true);
+    mic_poll(dt_sec);
 
-    const int span_w = kCols * kCellW + (kCols - 1) * kGap;
-    const int span_h = kRows * kCellH + (kRows - 1) * kGap;
-    const int x0 = (kScreenW - span_w) / 2;
-    const int y0 = (kScreenH - span_h) / 2;
-
-    for (int i = 0; i < kCols; ++i) {
-        const float target = Target(s_time, i);
-        const float rate = target > s_level[i] ? 14.0f : 3.2f;
-        float step = dt_sec * rate;
-        if (step > 1.0f) {
-            step = 1.0f;
-        }
-        s_level[i] += (target - s_level[i]) * step;
-        int lit = 1 + static_cast<int>(s_level[i] * (kRows - 1));
-        if (lit > kRows) {
-            lit = kRows;
-        }
-        const int tip = kRows - lit;
-        const int x = x0 + i * (kCellW + kGap);
-        for (int row = 0; row < kRows; ++row) {
-            const int y = y0 + row * (kCellH + kGap);
-            const bool on = row >= tip;
-            FillRect(x, y, kCellW, kCellH, CellColor(row, on, on && row == tip));
-        }
+    const bool live = mic_live();
+    const int beat = live ? mic_beat() : static_cast<int>(Kick(s_time) * 255.0f);
+    s_slot = (s_slot + 1) % 3;
+    Pt* pts = s_hist[s_slot];
+    if (live) {
+        BuildLive(pts);
+    } else {
+        BuildSynthetic(s_time, beat, pts);
     }
+    if (s_hist_n < 3) {
+        ++s_hist_n;
+    }
+
+    display_copy_bg(true);
+    DrawGlow(22 + beat * 28 / 255, 24, 70, 130, false);
+    if (s_hist_n >= 3) {
+        DrawRing(s_hist[(s_slot + 1) % 3], Rgb565(24, 70, 110), 2);
+    }
+    if (s_hist_n >= 2) {
+        DrawRing(s_hist[(s_slot + 2) % 3], Rgb565(50, 150, 210), 2);
+    }
+    DrawRing(pts, Rgb565(90, 220, 255), 4);
+    DrawRing(pts, Rgb565(235, 255, 255), 1);
+    DrawGlow(14 + beat * 34 / 255, 180, 245, 255, true);
     display_flush_full();
 }
