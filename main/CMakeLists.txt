@@ -29,6 +29,8 @@ idf_component_register(
         "rain_scene.cpp"
         "warp_scene.cpp"
         "laser_scene.cpp"
+        "aurora_scene.cpp"
+        "plasma_scene.cpp"
     INCLUDE_DIRS "."
     EMBED_FILES
         "generated/bg.rgb565"
