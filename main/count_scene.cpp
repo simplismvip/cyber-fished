@@ -16,7 +16,7 @@ constexpr float kTick = 1.0f;
 constexpr int kTicks = 10;
 constexpr float kFinale = 4.5f;
 constexpr float kPeriod = kTicks * kTick + kFinale;
-constexpr int kNumY = 112;
+constexpr int kNumY = 120;
 
 constexpr int8_t kRingX[kRing] = {64, 62, 55, 45, 32, 17, 0, -17, -32, -45, -55, -62, -64, -62, -55, -45, -32, -17, 0, 17, 32, 45, 55, 62};
 constexpr int8_t kRingY[kRing] = {0, 17, 32, 45, 55, 62, 64, 62, 55, 45, 32, 17, 0, -17, -32, -45, -55, -62, -64, -62, -55, -45, -32, -17};

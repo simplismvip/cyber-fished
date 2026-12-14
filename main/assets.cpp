@@ -226,6 +226,8 @@ void font_draw_pop(const char* utf8, int size, int cx, int cy, uint16_t color, i
     }
     int box_w = 0;
     int box_h = 0;
+    int ink_top = 255;
+    int ink_bot = 0;
     const char* measure = utf8;
     while (*measure != 0) {
         const uint32_t cp = NextCp(measure);
@@ -242,6 +244,27 @@ void font_draw_pop(const char* utf8, int size, int cx, int cy, uint16_t color, i
         if (g->h > box_h) {
             box_h = g->h;
         }
+        // 字模上下留着整行的空白，数字的墨迹在字框上半部。按墨迹居中，不然会偏上。
+        const int stride = (g->w + 7) >> 3;
+        for (int row = 0; row < g->h; ++row) {
+            const uint8_t* bits = g->bits + row * stride;
+            bool on = false;
+            for (int col = 0; col < stride; ++col) {
+                if (bits[col] != 0) {
+                    on = true;
+                    break;
+                }
+            }
+            if (!on) {
+                continue;
+            }
+            if (row < ink_top) {
+                ink_top = row;
+            }
+            if (row + 1 > ink_bot) {
+                ink_bot = row + 1;
+            }
+        }
     }
     if (box_w <= 0 || box_h <= 0) {
         return;
@@ -249,7 +272,7 @@ void font_draw_pop(const char* utf8, int size, int cx, int cy, uint16_t color, i
     const int dw = box_w * scale_q8 / 256;
     const int dh = box_h * scale_q8 / 256;
     const int origin_x = cx - dw / 2;
-    const int origin_y = cy - dh / 2;
+    const int origin_y = ink_bot > ink_top ? cy - (ink_top + ink_bot) * scale_q8 / 512 : cy - dh / 2;
     int x = 0;
     const char* s = utf8;
     while (*s != 0) {
