@@ -27,6 +27,7 @@
 #include "laser_scene.hpp"
 #include "aurora_scene.hpp"
 #include "plasma_scene.hpp"
+#include "flower_scene.hpp"
 #include "wifi_time.hpp"
 
 #include <esp_heap_caps.h>
@@ -48,7 +49,7 @@ constexpr const char* kTag = "app";
 constexpr uint8_t kPhoto = 15;
 constexpr uint8_t kProvision = 16;
 // 17 起是后加的场景。配网编号保持 16，避免已写入 NVS 的场景号错位。
-constexpr uint8_t kSceneCount = 22;
+constexpr uint8_t kSceneCount = 23;
 
 // 有凭证但连不上时，等这么久就自动开热点。多半是密码填错了，
 // 没有这条兜底的话设备会一直安静地重连，用户完全看不出出了什么问题。
@@ -98,6 +99,8 @@ const char* SceneName(uint8_t scene) {
             return "aurora";
         case 21:
             return "plasma";
+        case 22:
+            return "flower";
         default:
             return "?";
     }
@@ -106,7 +109,7 @@ const char* SceneName(uint8_t scene) {
 uint8_t NextScene(uint8_t cur) {
     // 照片之后接新场景，配网留在轮播最后。
     constexpr uint8_t kCycle[] = {
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 14, 15, 17, 18, 19, 20, 21, 16,
+        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22, 16,
     };
     constexpr int n = static_cast<int>(sizeof(kCycle));
     for (int i = 0; i < n; ++i) {
@@ -364,6 +367,8 @@ extern "C" void app_main(void) {
             aurora_frame(dt);
         } else if (scene == 21) {
             plasma_frame(dt);
+        } else if (scene == 22) {
+            flower_frame(dt);
         }
         entered = false;
 
