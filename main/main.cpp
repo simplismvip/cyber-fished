@@ -22,6 +22,9 @@
 #include "firework_scene.hpp"
 #include "solar_scene.hpp"
 #include "tree_scene.hpp"
+#include "rain_scene.hpp"
+#include "warp_scene.hpp"
+#include "laser_scene.hpp"
 #include "wifi_time.hpp"
 
 #include <esp_heap_caps.h>
@@ -40,7 +43,10 @@ namespace {
 constexpr const char* kTag = "app";
 // 临时巡检：上电自动轮切场景并打帧率；测完改 0 再烧正式固件。
 #define SCENE_BENCH 0
-constexpr uint8_t kSceneCount = 17;
+constexpr uint8_t kPhoto = 15;
+constexpr uint8_t kProvision = 16;
+// 17 起是后加的场景。配网编号保持 16，避免已写入 NVS 的场景号错位。
+constexpr uint8_t kSceneCount = 20;
 
 // 有凭证但连不上时，等这么久就自动开热点。多半是密码填错了，
 // 没有这条兜底的话设备会一直安静地重连，用户完全看不出出了什么问题。
@@ -82,9 +88,29 @@ const char* SceneName(uint8_t scene) {
             return "photo";
         case 16:
             return "provision";
+        case 17:
+            return "rain";
+        case 18:
+            return "warp";
+        case 19:
+            return "laser";
         default:
             return "?";
     }
+}
+
+uint8_t NextScene(uint8_t cur) {
+    // 照片之后接新场景，配网留在轮播最后。
+    constexpr uint8_t kCycle[] = {
+        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 17, 18, 19, 16,
+    };
+    constexpr int n = static_cast<int>(sizeof(kCycle));
+    for (int i = 0; i < n; ++i) {
+        if (kCycle[i] == cur) {
+            return kCycle[(i + 1) % n];
+        }
+    }
+    return 0;
 }
 
 uint8_t LoadScene() {
@@ -136,7 +162,7 @@ extern "C" void app_main(void) {
 #else
     uint8_t scene = LoadScene();
     // 配网成功后场景号仍是 16，下次开机又停在「配网」。已经有凭证就回鱼缸。
-    if (scene == 16 && wifi_has_credentials()) {
+    if (scene == kProvision && wifi_has_credentials()) {
         scene = 0;
         SaveScene(scene);
     }
@@ -149,7 +175,7 @@ extern "C" void app_main(void) {
     // 尚无凭证时自动开 SoftAP，避免手机连到已关闭的缓存热点。
     const bool have_creds = wifi_has_credentials();
     if (!have_creds) {
-        scene = 16;
+        scene = kProvision;
         SaveScene(scene);
         wifi_provision_start();
         ESP_LOGW(kTag, "无 Wi-Fi 凭证，已开 SoftAP，请连接后打开 192.168.4.1");
@@ -177,12 +203,12 @@ extern "C" void app_main(void) {
         }
 
         aht20_poll();
-        if (scene != 15 && photo_waiting()) {
+        if (scene != kPhoto && photo_waiting()) {
             photo_cancel();
         }
         {
             const ProvState prov = wifi_provision_state();
-            if (scene == 15 && photo_waiting()) {
+            if (scene == kPhoto && photo_waiting()) {
                 status_led_set(LedPattern::Photo);
             } else if (prov == ProvState::Portal || prov == ProvState::Saving ||
                        prov == ProvState::Rebooting) {
@@ -207,7 +233,7 @@ extern "C" void app_main(void) {
         if (ev == ButtonEvent::Short) {
             // 传图等待中短按 = 取消本次等待。按键必须在这里吞掉，
             // 否则会继续往下走到场景切换，用户按「取消」却被踢到下一个场景。
-            const bool consumed = scene == 15 && photo_waiting();
+            const bool consumed = scene == kPhoto && photo_waiting();
             if (consumed) {
                 photo_cancel();
                 ESP_LOGI(kTag, "photo wait cancelled");
@@ -235,10 +261,10 @@ extern "C" void app_main(void) {
 #else
             if (consumed) {
                 entered = true;
-            } else if (scene == 16 && provision_handle_short()) {
+            } else if (scene == kProvision && provision_handle_short()) {
                 entered = true;
             } else {
-                scene = static_cast<uint8_t>((scene + 1) % kSceneCount);
+                scene = NextScene(scene);
                 SaveScene(scene);
                 entered = true;
                 ESP_LOGI(kTag, "scene %s", SceneName(scene));
@@ -246,9 +272,9 @@ extern "C" void app_main(void) {
 #endif
         } else if (ev == ButtonEvent::Long && scene == 0) {
             tank_feed();
-        } else if (ev == ButtonEvent::Long && scene == 15) {
+        } else if (ev == ButtonEvent::Long && scene == kPhoto) {
             photo_begin_wait();
-        } else if (ev == ButtonEvent::Long && scene == 16) {
+        } else if (ev == ButtonEvent::Long && scene == kProvision) {
             provision_handle_long();
             entered = true;
         }
@@ -258,7 +284,7 @@ extern "C" void app_main(void) {
         // 否则设备会一直安静地重连，用户看不出出了什么问题。
         if (!portal_opened && esp_timer_get_time() >= sta_deadline && !wifi_connected()) {
             portal_opened = true;
-            scene = 16;
+            scene = kProvision;
             SaveScene(scene);
             entered = true;
             wifi_provision_start();
@@ -296,10 +322,16 @@ extern "C" void app_main(void) {
             count_year_frame(dt, entered);
         } else if (scene == 14) {
             count_birth_frame(dt, entered);
-        } else if (scene == 15) {
+        } else if (scene == kPhoto) {
             photo_frame(dt);
-        } else if (scene == 16) {
+        } else if (scene == kProvision) {
             provision_frame(entered);
+        } else if (scene == 17) {
+            rain_frame(dt);
+        } else if (scene == 18) {
+            warp_frame(dt);
+        } else if (scene == 19) {
+            laser_frame(dt);
         }
         entered = false;
 
