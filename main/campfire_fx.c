@@ -93,6 +93,105 @@ static inline uint32_t cf_rndn(void)
     return s_seed >> 8;
 }
 
+/* 火根（第一档看得见的火）色相。网页选的颜色相对它旋转，亮度和白芯不动。 */
+#define CF_REF_HUE 7
+
+static uint16_t s_bank[2][256];
+static const uint16_t * volatile s_use = kCfPal;
+static int s_fill = 0;
+
+static void to_hsv(int r, int g, int b, int *h, int *s, int *v)
+{
+    int mx = r, mn = r;
+    if (g > mx) mx = g;
+    if (b > mx) mx = b;
+    if (g < mn) mn = g;
+    if (b < mn) mn = b;
+    const int d = mx - mn;
+    *v = mx;
+    *s = mx ? d * 255 / mx : 0;
+    if (!d) {
+        *h = 0;
+        return;
+    }
+    int hue;
+    if (mx == r) hue = (g - b) * 60 / d;
+    else if (mx == g) hue = 120 + (b - r) * 60 / d;
+    else hue = 240 + (r - g) * 60 / d;
+    if (hue < 0) hue += 360;
+    *h = hue;
+}
+
+static void from_hsv(int h, int s, int v, int *r, int *g, int *b)
+{
+    h %= 360;
+    if (h < 0) h += 360;
+    const int c = v * s / 255;
+    const int region = h / 60;
+    const int f = h % 60;
+    const int x = c * ((region & 1) ? (60 - f) : f) / 60;
+    const int m = v - c;
+    int rr = 0, gg = 0, bb = 0;
+    switch (region) {
+    case 0: rr = c; gg = x; break;
+    case 1: rr = x; gg = c; break;
+    case 2: gg = c; bb = x; break;
+    case 3: gg = x; bb = c; break;
+    case 4: rr = x; bb = c; break;
+    default: rr = c; bb = x; break;
+    }
+    *r = rr + m;
+    *g = gg + m;
+    *b = bb + m;
+}
+
+static void unpack565(uint16_t c, int *r, int *g, int *b)
+{
+    *r = ((c >> 11) & 31) * 255 / 31;
+    *g = ((c >> 5) & 63) * 255 / 63;
+    *b = (c & 31) * 255 / 31;
+}
+
+static uint16_t pack565(int r, int g, int b)
+{
+    if (r < 0) r = 0;
+    else if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    else if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    else if (b > 255) b = 255;
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+void cf_set_color(uint8_t r, uint8_t g, uint8_t b)
+{
+    int h, s, v;
+    to_hsv(r, g, b, &h, &s, &v);
+    if (s < 28 || h == CF_REF_HUE) {
+        s_use = kCfPal;
+        return;
+    }
+    const int delta = h - CF_REF_HUE;
+    uint16_t *dst = s_bank[s_fill];
+    for (int i = 0; i < 256; i++) {
+        dst[i] = kCfPal[i];
+        const int band = (i >= 16 && i <= 31) || i >= 56;
+        if (!band) continue;
+        int pr, pg, pb, ph, ps, pv;
+        unpack565(kCfPal[i], &pr, &pg, &pb);
+        to_hsv(pr, pg, pb, &ph, &ps, &pv);
+        if (ps < 12) continue;
+        int nh = ph + delta;
+        if (nh >= 360) nh -= 360;
+        else if (nh < 0) nh += 360;
+        from_hsv(nh, ps, pv, &pr, &pg, &pb);
+        dst[i] = pack565(pr, pg, pb);
+    }
+    __asm__ __volatile__("" ::: "memory");
+    s_use = dst;
+    s_fill ^= 1;
+}
+
 void cf_default_cfg(cf_cfg_t *c)
 {
     c->heat   = 215;
@@ -204,7 +303,7 @@ void cf_step(uint32_t t, const cf_cfg_t *c)
 }
 
 /* ------------------------------------------------------------ 火星 */
-static void sparks(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
+static void sparks(uint32_t t, const cf_cfg_t *c, uint16_t *dst, const uint16_t *pal)
 {
     for (int i = 0; i < c->sparks; i++) {
         spark_t *s = &s_spark[i];
@@ -226,8 +325,8 @@ static void sparks(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
         const int h01 = ((s->l - s->a) * 256) / s->l;
         int idx = 56 + ((h01 * h01 * 180) >> 16);
         if (((t * 7u + (uint32_t)i * 31u) & 15) < 2) idx -= 30;
-        dst[py * SCR + px] = kCfPal[(uint8_t)idx];
-        if (h01 > 150) dst[py * SCR + px + 1] = kCfPal[(uint8_t)(idx - 2)];
+        dst[py * SCR + px] = pal[(uint8_t)idx];
+        if (h01 > 150) dst[py * SCR + px + 1] = pal[(uint8_t)(idx - 2)];
     }
 }
 
@@ -235,6 +334,7 @@ static void sparks(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
 void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
 {
     int x, y, o;
+    const uint16_t *pal = s_use;
     if (!s_field || !dst) {
         return;
     }
@@ -259,7 +359,7 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
             if (gi < floor) gi = floor;
             if (c->dither && (cf_rand((uint32_t)x * 5u + (uint32_t)y * 11u) & 3) == 0) gi++;
             if (gi > 15) gi = 15;
-            dst[o] = kCfPal[(uint8_t)(16 + gi)];
+            dst[o] = pal[(uint8_t)(16 + gi)];
         }
     }
 
@@ -270,8 +370,8 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
             const int sy = (int)((cf_rand((uint32_t)i * 53u + 7u) * 132u) / 256u) + 2;
             int b = 48 + (cf_rand((uint32_t)i * 11u + 3u) & 3);
             if (((t + (uint32_t)i * 13u) & 63) < 3) b--;
-            dst[sy * SCR + sx] = kCfPal[(uint8_t)b];
-            if (b >= 50) dst[sy * SCR + sx + 1] = kCfPal[(uint8_t)(b - 1)];
+            dst[sy * SCR + sx] = pal[(uint8_t)b];
+            if (b >= 50) dst[sy * SCR + sx + 1] = pal[(uint8_t)(b - 1)];
         }
     }
 
@@ -287,7 +387,7 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
             if (idx > 255) idx = 255;
             /* 色带开头几档是黑的，盖上去会在暖底上挖出黑洞 */
             if (idx < 64) continue;
-            row[x] = kCfPal[(uint8_t)idx];
+            row[x] = pal[(uint8_t)idx];
         }
     }
 
@@ -300,7 +400,7 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
                 const uint8_t m = kCfMask[y * LW + x];
                 if (!m) continue;
                 const int lx = x + LX;
-                if (m == 255) { dst[ly * SCR + lx] = kCfPal[32]; continue; }
+                if (m == 255) { dst[ly * SCR + lx] = pal[32]; continue; }
                 const int fx = lx - FSX, fy = (ly * FH) / SCR;
                 int hot = 0;
                 if (fx >= 0 && fx < FW && fy >= 0 && fy < FH) hot = s_field[fy * FW + fx];
@@ -309,10 +409,10 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
                 int li;
                 if (top) li = 37 + ((hot * 8) >> 8) + ((grain * 2) >> 4) + (((m & 63) * 4) >> 6);
                 else     li = 33 + (((m & 63) * 6) >> 6) + ((grain * 2) >> 4) + ((hot * 8) >> 8);
-                dst[ly * SCR + lx] = kCfPal[(uint8_t)(li > 47 ? 47 : li)];
+                dst[ly * SCR + lx] = pal[(uint8_t)(li > 47 ? 47 : li)];
             }
         }
     }
 
-    sparks(t, c, dst);
+    sparks(t, c, dst, pal);
 }

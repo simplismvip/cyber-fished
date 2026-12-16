@@ -4,6 +4,9 @@
 #include "fx.hpp"
 #include "mic.hpp"
 
+#include <nvs.h>
+
+#include <atomic>
 #include <cmath>
 
 namespace {
@@ -19,6 +22,72 @@ Pt s_hist[3][kN];
 int s_hist_n = 0;
 int s_slot = 0;
 float s_time = 0;
+constexpr uint32_t kDefaultInk = 0x005ADCFFu;
+std::atomic<uint32_t> s_ink{kDefaultInk};
+std::atomic<bool> s_ready{false};
+
+struct Ink {
+    int r;
+    int g;
+    int b;
+};
+
+Ink Unpack(uint32_t ink) {
+    return {static_cast<int>((ink >> 16) & 0xFF), static_cast<int>((ink >> 8) & 0xFF), static_cast<int>(ink & 0xFF)};
+}
+
+Ink Mix(Ink c, int toward, int amt) {
+    return {(c.r * (255 - amt) + toward * amt) / 255, (c.g * (255 - amt) + toward * amt) / 255,
+            (c.b * (255 - amt) + toward * amt) / 255};
+}
+
+Ink Scale(Ink c, int num, int den) {
+    return {c.r * num / den, c.g * num / den, c.b * num / den};
+}
+
+void Shades(Ink* glow, Ink* old, Ink* mid, Ink* main, Ink* core, Ink* hot) {
+    const uint32_t ink = s_ink.load();
+    if (ink == kDefaultInk) {
+        *glow = {24, 70, 130};
+        *old = {24, 70, 110};
+        *mid = {50, 150, 210};
+        *main = {90, 220, 255};
+        *core = {235, 255, 255};
+        *hot = {180, 245, 255};
+        return;
+    }
+    const Ink c = Unpack(ink);
+    *main = c;
+    *core = Mix(c, 255, 210);
+    *hot = Mix(c, 255, 140);
+    *mid = Scale(c, 7, 10);
+    *old = Scale(c, 35, 100);
+    *glow = Scale(c, 4, 10);
+}
+
+void Remember(uint32_t ink) {
+    nvs_handle_t handle = 0;
+    if (nvs_open("bars", NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    nvs_set_u32(handle, "ink", ink);
+    nvs_commit(handle);
+    nvs_close(handle);
+}
+
+void Ensure() {
+    if (s_ready.load()) {
+        return;
+    }
+    uint32_t ink = kDefaultInk;
+    nvs_handle_t handle = 0;
+    if (nvs_open("bars", NVS_READONLY, &handle) == ESP_OK) {
+        nvs_get_u32(handle, "ink", &ink);
+        nvs_close(handle);
+    }
+    s_ink.store(ink);
+    s_ready.store(true);
+}
 
 int Isqrt(int n) {
     if (n <= 0) {
@@ -107,7 +176,23 @@ void DrawRing(const Pt* pts, uint16_t color, int width) {
 
 }  // namespace
 
+void bars_color(uint8_t* r, uint8_t* g, uint8_t* b) {
+    Ensure();
+    const Ink c = Unpack(s_ink.load());
+    *r = static_cast<uint8_t>(c.r);
+    *g = static_cast<uint8_t>(c.g);
+    *b = static_cast<uint8_t>(c.b);
+}
+
+void bars_apply(uint8_t r, uint8_t g, uint8_t b) {
+    Ensure();
+    const uint32_t ink = (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
+    s_ink.store(ink);
+    Remember(ink);
+}
+
 void bars_frame(float dt_sec, bool entered) {
+    Ensure();
     if (entered) {
         s_hist_n = 0;
         s_time = 0;
@@ -132,16 +217,18 @@ void bars_frame(float dt_sec, bool entered) {
         ++s_hist_n;
     }
 
+    Ink glow, old, mid, main, core, hot;
+    Shades(&glow, &old, &mid, &main, &core, &hot);
     display_copy_bg(true);
-    DrawGlow(22 + beat * 28 / 255, 24, 70, 130, false);
+    DrawGlow(22 + beat * 28 / 255, glow.r, glow.g, glow.b, false);
     if (s_hist_n >= 3) {
-        DrawRing(s_hist[(s_slot + 1) % 3], Rgb565(24, 70, 110), 2);
+        DrawRing(s_hist[(s_slot + 1) % 3], Rgb565(static_cast<uint8_t>(old.r), static_cast<uint8_t>(old.g), static_cast<uint8_t>(old.b)), 2);
     }
     if (s_hist_n >= 2) {
-        DrawRing(s_hist[(s_slot + 2) % 3], Rgb565(50, 150, 210), 2);
+        DrawRing(s_hist[(s_slot + 2) % 3], Rgb565(static_cast<uint8_t>(mid.r), static_cast<uint8_t>(mid.g), static_cast<uint8_t>(mid.b)), 2);
     }
-    DrawRing(pts, Rgb565(90, 220, 255), 4);
-    DrawRing(pts, Rgb565(235, 255, 255), 1);
-    DrawGlow(14 + beat * 34 / 255, 180, 245, 255, true);
+    DrawRing(pts, Rgb565(static_cast<uint8_t>(main.r), static_cast<uint8_t>(main.g), static_cast<uint8_t>(main.b)), 4);
+    DrawRing(pts, Rgb565(static_cast<uint8_t>(core.r), static_cast<uint8_t>(core.g), static_cast<uint8_t>(core.b)), 1);
+    DrawGlow(14 + beat * 34 / 255, hot.r, hot.g, hot.b, true);
     display_flush_full();
 }

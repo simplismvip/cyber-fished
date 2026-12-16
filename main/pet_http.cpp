@@ -1,6 +1,9 @@
 #include "pet_http.hpp"
 
+#include "bars_scene.hpp"
 #include "count_scene.hpp"
+#include "flame_scene.hpp"
+#include "flower_scene.hpp"
 #include "mochi_scene.hpp"
 #include "photo_scene.hpp"
 #include "tank.hpp"
@@ -139,16 +142,28 @@ constexpr char kPage[] =
     "#count label{display:block;margin-top:14px;color:#b7aa96;font-size:14px}"
     "#count input[type=text],#count input[type=number]{display:block;width:100%;box-sizing:border-box;margin-top:6px;"
     "padding:12px;border:0;border-radius:12px;background:#2a241e;color:#f3e6cf;font-size:18px}"
-    "#count input[type=color]{width:72px;height:40px;margin-top:8px;border:0;padding:0;background:transparent}"
+    "#count input[type=color],#hue input[type=color],#bloom input[type=color]{width:72px;height:40px;margin-top:8px;border:0;padding:0;background:transparent}"
     "#count .pair{display:flex;gap:12px}"
     "#count .pair label{flex:1}"
     ".swatches{display:flex;gap:8px;margin-top:10px}"
     ".swatches button{width:36px;height:36px;margin:0;padding:0;border-radius:50%;border:2px solid #3a3228}"
-    "#count>button.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;border-radius:14px;"
-    "background:#f3e6cf;color:#2a2118}"
+    "#count>button.save,#hue>button.save,#bloom button.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;"
+    "border-radius:14px;background:#f3e6cf;color:#2a2118}"
     ".poster{margin-top:16px;height:148px;border-radius:14px;background:#000;display:flex;flex-direction:column;"
     "align-items:center;justify-content:center;gap:2px}"
     ".poster b{font-family:Arial Rounded MT Bold,Arial,sans-serif;font-size:28px;line-height:1.05}"
+    ".blob{margin-top:16px;height:168px;border-radius:14px;background:#1a100c}"
+    "#bloom h2{margin:22px 0 0;font-size:15px;font-weight:600;color:#f3e6cf}"
+    "#bloom label{display:block;margin-top:12px;color:#b7aa96;font-size:14px}"
+    "#bloom_auto{display:block;width:100%;margin-top:4px;padding:16px;font-size:18px;border:0;border-radius:14px;"
+    "background:#2a241e;color:#f3e6cf}"
+    "#bloom_auto.on{background:#f3e6cf;color:#2a2118}"
+    "#bloom .choices{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}"
+    "#bloom .choices button{flex:1;min-width:64px;margin:0;padding:12px 8px;border:0;border-radius:12px;"
+    "background:#2a241e;color:#f3e6cf;font-size:16px}"
+    "#bloom .choices button.on{background:#f3e6cf;color:#2a2118}"
+    "#bloom .block.off{opacity:.38}"
+    "#bloom .block.off .choices button{pointer-events:none}"
     "</style></head><body><main>"
     "<section id=tank hidden><h1>鱼缸</h1><p class=line id=tank_line>……</p>"
     "<button onclick=\"act('feed')\">喂鱼</button>"
@@ -194,6 +209,28 @@ constexpr char kPage[] =
     "<label>到<input id=to type=number min=0 max=60 value=1></label></div>"
     "<button type=button class=save id=count_save>用这句</button>"
     "<small>最多 16 个英文字母和标点。放不下的句子会分成两行，比如 Happy / New Year。</small></section>"
+    "<section id=hue hidden><h1 id=hue_name>篝火</h1>"
+    "<p class=line id=ink_line>火从底部这个颜色烧上去。</p>"
+    "<div class=blob id=ink_prev></div>"
+    "<label>颜色<input id=look type=color value='#FF1E00'></label>"
+    "<div class=swatches id=sw_flame>"
+    "<button type=button class=look data-c='#FF1E00' style='background:#FF1E00'></button>"
+    "<button type=button class=look data-c='#FF8A1A' style='background:#FF8A1A'></button>"
+    "<button type=button class=look data-c='#FFC14A' style='background:#FFC14A'></button>"
+    "<button type=button class=look data-c='#3D8BFF' style='background:#3D8BFF'></button>"
+    "<button type=button class=look data-c='#3DDC7A' style='background:#3DDC7A'></button>"
+    "<button type=button class=look data-c='#E85AD0' style='background:#E85AD0'></button>"
+    "</div>"
+    "<div class=swatches id=sw_bars hidden>"
+    "<button type=button class=look data-c='#5ADCFF' style='background:#5ADCFF'></button>"
+    "<button type=button class=look data-c='#FFC14A' style='background:#FFC14A'></button>"
+    "<button type=button class=look data-c='#FF7EB0' style='background:#FF7EB0'></button>"
+    "<button type=button class=look data-c='#7DDE9A' style='background:#7DDE9A'></button>"
+    "<button type=button class=look data-c='#FF8A3D' style='background:#FF8A3D'></button>"
+    "<button type=button class=look data-c='#C9A6FF' style='background:#C9A6FF'></button>"
+    "</div>"
+    "<button type=button class=save id=ink_save>用这个颜色</button>"
+    "<small id=ink_note>木柴和星星不动。越热的地方越接近白色。</small></section>"
     "<section id=mochi hidden><h1>团子</h1><p class=sub id=who>正在连接</p><p class=line id=line>……</p>"
     "<div class=row><span>精神</span><span id=en_n></span></div><div class=bar><i id=en></i></div>"
     "<div class=row><span>亲近</span><span id=bd_n></span></div><div class=bar><i id=bd></i></div>"
@@ -201,19 +238,38 @@ constexpr char kPage[] =
     "<button onclick=\"act('hello')\">说说话</button>"
     "<button onclick=\"act('night')\">晚安</button>"
     "<small>这个页面开着，就是你在它身边。连着摸会让它不好意思。</small></section>"
+    "<section id=bloom hidden><h1>花朵</h1>"
+    "<p class=line id=bloom_line>按月份换季节，天气大约一分钟换一次。</p>"
+    "<button type=button id=bloom_auto>自动</button>"
+    "<div class=block id=bloom_season_box><h2>季节</h2><div class=choices id=bloom_season></div></div>"
+    "<div class=block id=bloom_sky_box><h2>天气</h2><div class=choices id=bloom_sky></div></div>"
+    "<div class=block><h2>颜色</h2>"
+    "<label>花瓣<input id=bloom_ink type=color value='#D62A30'></label>"
+    "<div class=swatches>"
+    "<button type=button class=petal data-c='#D62A30' style='background:#D62A30'></button>"
+    "<button type=button class=petal data-c='#FF5A7A' style='background:#FF5A7A'></button>"
+    "<button type=button class=petal data-c='#FFC14A' style='background:#FFC14A'></button>"
+    "<button type=button class=petal data-c='#E85AD0' style='background:#E85AD0'></button>"
+    "<button type=button class=petal data-c='#7D6BFF' style='background:#7D6BFF'></button>"
+    "<button type=button class=petal data-c='#F4F0E6' style='background:#F4F0E6'></button>"
+    "</div>"
+    "<button type=button class=save id=bloom_save>用这个颜色</button></div>"
+    "<small>自动打开时，季节和天气不能改。花瓣颜色随时能换，叶子仍跟着季节。</small></section>"
     "<section id=other hidden><h1 id=other_name>画面</h1>"
-    "<p class=line>这个画面看着就好，没有要在手机上做的事。要互动时，短按换到鱼缸、庆祝、照片或团子。</p></section>"
+    "<p class=line>这个画面看着就好。要改的时候，短按换到鱼缸、庆祝、照片、篝火、律动或团子。</p></section>"
     "</main><script>"
     "var seen=-1;"
-    "function show(id){['tank','count','photo','mochi','other'].forEach(function(n){"
+    "function show(id){['tank','count','photo','hue','mochi','bloom','other'].forEach(function(n){"
     "document.getElementById(n).hidden=n!==id})}"
     "function paint(j){"
     "document.body.className=j.scene===15?'photo':'';"
     "document.title=j.name;"
     "if(j.scene===0){show('tank');"
     "document.getElementById('tank_line').textContent=j.food>0?'饲料正从水面往下沉。':'三条鱼在缸里。点一下，撒一把饲料。'}"
+    "else if(j.scene===3||j.scene===4){show('hue')}"
     "else if(j.scene===13||j.scene===14){show('count')}"
     "else if(j.scene===15){show('photo')}"
+    "else if(j.scene===22){show('bloom')}"
     "else if(j.scene===23){show('mochi');"
     "document.getElementById('line').textContent=j.line;"
     "document.getElementById('who').textContent=j.asleep?'在睡觉':(j.company?'你在身边':'自己待着');"
@@ -225,7 +281,10 @@ constexpr char kPage[] =
     "function pull(){return fetch('/status').then(function(r){return r.json()}).then(function(j){"
     "if(j.scene===23&&seen!==23)fetch('/wake',{method:'POST'});"
     "var enter=seen!==j.scene;seen=j.scene;paint(j);"
-    "if(enter&&(j.scene===13||j.scene===14))cheerFill(j)})}"
+    "if(enter&&(j.scene===13||j.scene===14))cheerFill(j);"
+    "if(enter&&(j.scene===3||j.scene===4))lookFill(j);"
+    "if(enter&&j.scene===22)document.getElementById('bloom_ink').value='#'+(j.petal||'D62A30');"
+    "if(j.scene===22)bloomFill(j)})}"
     "function fail(){var w=document.getElementById('who');if(w)w.textContent='没连上'}"
     "function act(n){fetch('/'+n,{method:'POST'}).then(function(){setTimeout(pull,350)}).catch(fail)}"
     "setInterval(function(){if(seen===23)fetch('/here');pull().catch(fail)},2500);"
@@ -328,6 +387,64 @@ constexpr char kPage[] =
     ".then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||'没换上');"
     "document.getElementById('count_line').textContent='换好了，看屏幕。'})})"
     ".catch(function(e){document.getElementById('count_line').textContent=e.message||'没换上'})});"
+    "function lookPaint(){var col=document.getElementById('look').value;"
+    "var prev=document.getElementById('ink_prev');"
+    "if(seen===3){prev.style.background='radial-gradient(circle,'+col+' 0 16%,transparent 17% 30%,'+col+"
+    "' 31% 36%,transparent 37% 46%,'+col+' 47% 54%,#14110e 55%)';return}"
+    "prev.style.background='radial-gradient(circle at 50% 78%,#fff 0 8%,'+col+' 28%,#120804 72%)'}"
+    "function lookFill(j){var flame=j.scene===4;"
+    "document.getElementById('hue_name').textContent=flame?'篝火':'律动';"
+    "document.getElementById('ink_line').textContent=flame?'火从底部这个颜色烧上去，越热越接近白。':'圆圈和光晕跟着这个颜色。';"
+    "document.getElementById('ink_note').textContent=flame?'木柴和星星保持原来的颜色。':'没有麦克风时，圆圈自己打着拍子。';"
+    "document.getElementById('sw_flame').style.display=flame?'flex':'none';"
+    "document.getElementById('sw_bars').style.display=flame?'none':'flex';"
+    "document.getElementById('look').value='#'+(flame?(j.flame||'FF1E00'):(j.ring||'5ADCFF'));lookPaint()}"
+    "document.getElementById('look').addEventListener('input',lookPaint);"
+    "document.querySelectorAll('.look').forEach(function(b){b.addEventListener('click',function(){"
+    "document.getElementById('look').value=b.dataset.c;lookPaint()})});"
+    "document.getElementById('ink_save').addEventListener('click',function(){"
+    "var color=document.getElementById('look').value.replace('#','').toUpperCase();"
+    "var path=seen===4?'/flame':'/bars';"
+    "document.getElementById('ink_line').textContent='正在换上…';"
+    "fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({color:color})})"
+    ".then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||'没换上');"
+    "document.getElementById('ink_line').textContent='换好了，看屏幕。'})})"
+    ".catch(function(e){document.getElementById('ink_line').textContent=e.message||'没换上'})});"
+    "var bloomSky=[["
+    "'晴','多云','大风','下雨','打雷'],["
+    "'晴','多云','大风','下雨','打雷'],["
+    "'晴','多云','大风','下雨','打雷'],["
+    "'晴','多云','大风','下雪']];"
+    "function bloomSend(body,line){"
+    "document.getElementById('bloom_line').textContent=line||'正在换上…';"
+    "fetch('/flower',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})"
+    ".then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||'没换上');"
+    "document.getElementById('bloom_line').textContent='换好了，看屏幕。';pull()})})"
+    ".catch(function(e){document.getElementById('bloom_line').textContent=e.message||'没换上'})}"
+    "function bloomFill(j){"
+    "var names=['春','夏','秋','冬'];"
+    "var season=j.season|0;if(season<0||season>3)season=0;"
+    "var wet=bloomSky[season];"
+    "var auto=j.mode===0;"
+    "document.getElementById('bloom_auto').className=auto?'on':'';"
+    "document.getElementById('bloom_season_box').className=auto?'block off':'block';"
+    "document.getElementById('bloom_sky_box').className=auto?'block off':'block';"
+    "var seasonBox=document.getElementById('bloom_season');"
+    "var skyBox=document.getElementById('bloom_sky');"
+    "seasonBox.innerHTML='';skyBox.innerHTML='';"
+    "function add(box,text,on,fn){var b=document.createElement('button');b.type='button';b.textContent=text;"
+    "if(on)b.className='on';b.addEventListener('click',fn);box.appendChild(b)}"
+    "names.forEach(function(name,i){add(seasonBox,name,season===i,function(){"
+    "var list=bloomSky[i];var next=j.sky>=list.length?list.length-1:j.sky;bloomSend({mode:1,season:i,sky:next})})});"
+    "wet.forEach(function(name,i){add(skyBox,name,j.sky===i,function(){bloomSend({mode:1,season:season,sky:i})})});"
+    "document.getElementById('bloom_auto').onclick=function(){"
+    "if(auto)bloomSend({mode:1,season:season,sky:j.sky|0});else bloomSend({mode:0})};"
+    "document.getElementById('bloom_line').textContent=auto?'季节和天气都按自动。大约一分钟换一种天气。':'这一季的天气固定了。'}"
+    "document.querySelectorAll('.petal').forEach(function(b){b.addEventListener('click',function(){"
+    "document.getElementById('bloom_ink').value=b.dataset.c})});"
+    "document.getElementById('bloom_save').addEventListener('click',function(){"
+    "var color=document.getElementById('bloom_ink').value.replace('#','').toUpperCase();"
+    "bloomSend({color:color},'正在换颜色…')});"
     "cheerPaint();"
     "pull().catch(fail);"
     "</script></body></html>";
@@ -357,17 +474,83 @@ esp_err_t StatusGet(httpd_req_t* req) {
     count_status(&cheer);
     char color[8];
     std::snprintf(color, sizeof(color), "%02X%02X%02X", cheer.r, cheer.g, cheer.b);
-    char body[480];
+    uint8_t fr = 0, fg = 0, fb = 0, br = 0, bg = 0, bb = 0;
+    flame_color(&fr, &fg, &fb);
+    bars_color(&br, &bg, &bb);
+    char flame[8];
+    char ring[8];
+    std::snprintf(flame, sizeof(flame), "%02X%02X%02X", fr, fg, fb);
+    std::snprintf(ring, sizeof(ring), "%02X%02X%02X", br, bg, bb);
+    int grow = 0;
+    int bloom_season = 0;
+    int bloom_sky = 0;
+    flower_status(&grow, &bloom_season, &bloom_sky);
+    uint8_t pr = 0;
+    uint8_t pg = 0;
+    uint8_t pb = 0;
+    flower_ink(&pr, &pg, &pb);
+    char petal[8];
+    std::snprintf(petal, sizeof(petal), "%02X%02X%02X", pr, pg, pb);
+    char body[768];
     std::snprintf(body, sizeof(body),
                   "{\"scene\":%u,\"name\":\"%s\",\"food\":%d,\"line\":\"%s\","
                   "\"energy\":%u,\"bond\":%u,\"social\":%u,\"company\":%u,\"asleep\":%u,"
-                  "\"words\":\"%s\",\"color\":\"%s\",\"from\":%u,\"to\":%u}",
+                  "\"words\":\"%s\",\"color\":\"%s\",\"from\":%u,\"to\":%u,"
+                  "\"flame\":\"%s\",\"ring\":\"%s\",\"mode\":%d,\"season\":%d,\"sky\":%d,\"petal\":\"%s\"}",
                   scene, SceneLabel(scene), tank_food_count(), status.line, status.energy, status.bond,
                   status.social, status.company, status.asleep, cheer.words, color, cheer.from_n,
-                  cheer.to_n);
+                  cheer.to_n, flame, ring, grow, bloom_season, bloom_sky, petal);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, body);
+}
+
+int GrabNum(const char* json, const char* key, int fallback);
+bool GrabQuoted(const char* json, const char* key, char* out, size_t n);
+bool ParseColor(const char* text, uint8_t* r, uint8_t* g, uint8_t* b);
+
+esp_err_t FlowerPost(httpd_req_t* req) {
+    if (req->content_len == 0 || req->content_len > 96) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    char buf[97] = {};
+    int got = 0;
+    const int need = static_cast<int>(req->content_len);
+    while (got < need) {
+        const int r = httpd_req_recv(req, buf + got, need - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        got += r;
+    }
+    buf[got] = 0;
+    bool used = false;
+    char color[8] = {};
+    if (GrabQuoted(buf, "color", color, sizeof(color))) {
+        uint8_t r = 0;
+        uint8_t g = 0;
+        uint8_t b = 0;
+        if (!ParseColor(color, &r, &g, &b)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "颜色不对");
+        }
+        flower_ink_apply(r, g, b);
+        used = true;
+    }
+    if (std::strstr(buf, "\"mode\"") != nullptr) {
+        flower_apply(GrabNum(buf, "mode", 0), GrabNum(buf, "season", 0), GrabNum(buf, "sky", 0));
+        used = true;
+    }
+    if (!used) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    return SendOk(req);
 }
 
 esp_err_t WakePost(httpd_req_t* req) {
@@ -406,6 +589,24 @@ int HexNibble(char c) {
         return c - 'A' + 10;
     }
     return -1;
+}
+
+bool ParseColor(const char* text, uint8_t* r, uint8_t* g, uint8_t* b) {
+    if (text == nullptr || text[0] == 0) {
+        return false;
+    }
+    const char* hex = text[0] == '#' ? text + 1 : text;
+    int nib[6];
+    for (int i = 0; i < 6; ++i) {
+        nib[i] = HexNibble(hex[i]);
+        if (nib[i] < 0) {
+            return false;
+        }
+    }
+    *r = static_cast<uint8_t>((nib[0] << 4) | nib[1]);
+    *g = static_cast<uint8_t>((nib[2] << 4) | nib[3]);
+    *b = static_cast<uint8_t>((nib[4] << 4) | nib[5]);
+    return true;
 }
 
 bool GrabQuoted(const char* json, const char* key, char* out, size_t n) {
@@ -471,18 +672,13 @@ esp_err_t CountPost(httpd_req_t* req) {
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "格式不对");
     }
-    const char* hex = color[0] == '#' ? color + 1 : color;
-    int nib[6];
-    for (int i = 0; i < 6; ++i) {
-        nib[i] = HexNibble(hex[i]);
-        if (nib[i] < 0) {
-            httpd_resp_set_status(req, "400 Bad Request");
-            return httpd_resp_sendstr(req, "颜色不对");
-        }
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    if (!ParseColor(color, &r, &g, &b)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "颜色不对");
     }
-    const uint8_t r = static_cast<uint8_t>((nib[0] << 4) | nib[1]);
-    const uint8_t g = static_cast<uint8_t>((nib[2] << 4) | nib[3]);
-    const uint8_t b = static_cast<uint8_t>((nib[4] << 4) | nib[5]);
     int from = GrabNum(buf, "from", 10);
     int to = GrabNum(buf, "to", 1);
     if (from < 0) {
@@ -500,6 +696,50 @@ esp_err_t CountPost(httpd_req_t* req) {
     count_apply(words, r, g, b, static_cast<uint8_t>(from), static_cast<uint8_t>(to));
     return SendOk(req);
 }
+
+esp_err_t InkPost(httpd_req_t* req, bool flame) {
+    if (req->content_len == 0 || req->content_len > 48) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    char buf[49] = {};
+    int got = 0;
+    const int need = static_cast<int>(req->content_len);
+    while (got < need) {
+        const int n = httpd_req_recv(req, buf + got, need - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        got += n;
+    }
+    buf[got] = 0;
+    char color[8] = {};
+    if (!GrabQuoted(buf, "color", color, sizeof(color))) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    if (!ParseColor(color, &r, &g, &b)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "颜色不对");
+    }
+    if (flame) {
+        flame_apply(r, g, b);
+    } else {
+        bars_apply(r, g, b);
+    }
+    return SendOk(req);
+}
+
+esp_err_t FlamePost(httpd_req_t* req) { return InkPost(req, true); }
+
+esp_err_t BarsPost(httpd_req_t* req) { return InkPost(req, false); }
 
 esp_err_t PhotoPost(httpd_req_t* req) {
     constexpr int kHeader = 12;
@@ -555,7 +795,7 @@ bool StartServer() {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
     config.max_open_sockets = 3;
-    config.max_uri_handlers = 12;
+    config.max_uri_handlers = 17;
     config.lru_purge_enable = true;
     config.stack_size = 4096;
     config.recv_wait_timeout = 15;
@@ -584,6 +824,12 @@ bool StartServer() {
         .uri = "/photo", .method = HTTP_POST, .handler = PhotoPost, .user_ctx = nullptr};
     const httpd_uri_t count = {
         .uri = "/count", .method = HTTP_POST, .handler = CountPost, .user_ctx = nullptr};
+    const httpd_uri_t flame = {
+        .uri = "/flame", .method = HTTP_POST, .handler = FlamePost, .user_ctx = nullptr};
+    const httpd_uri_t bars = {
+        .uri = "/bars", .method = HTTP_POST, .handler = BarsPost, .user_ctx = nullptr};
+    const httpd_uri_t flower = {
+        .uri = "/flower", .method = HTTP_POST, .handler = FlowerPost, .user_ctx = nullptr};
     httpd_register_uri_handler(s_server, &root);
     httpd_register_uri_handler(s_server, &here);
     httpd_register_uri_handler(s_server, &status);
@@ -594,6 +840,9 @@ bool StartServer() {
     httpd_register_uri_handler(s_server, &feed);
     httpd_register_uri_handler(s_server, &photo);
     httpd_register_uri_handler(s_server, &count);
+    httpd_register_uri_handler(s_server, &flame);
+    httpd_register_uri_handler(s_server, &bars);
+    httpd_register_uri_handler(s_server, &flower);
 
     char ip[16] = {};
     if (wifi_ip(ip, sizeof(ip))) {

@@ -24,6 +24,8 @@ typedef struct {
 } cf_cfg_t;
 
 void cf_default_cfg(cf_cfg_t* cfg);
+/* 按火根的颜色转动调色板。和默认火色同色相时仍用原来的表。 */
+void cf_set_color(uint8_t r, uint8_t g, uint8_t b);
 /* 热场在进入场景时申请，离开时释放，避免常驻挤占 Wi-Fi 堆。 */
 int cf_acquire(void);
 void cf_release(void);

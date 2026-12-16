@@ -3,6 +3,7 @@
 #include "assets.hpp"
 #include "display.hpp"
 #include "wifi_provision.hpp"
+#include "wifi_time.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -19,14 +20,21 @@ void Center(int y, const char* text, int size, uint16_t color) {
 void provision_frame(bool entered) {
     const ProvState state = wifi_provision_state();
     const char* ap_ssid = wifi_provision_ap_ssid();
+    char ip[16] = {};
+    if (state == ProvState::Idle) {
+        wifi_ip(ip, sizeof(ip));
+    }
 
     static ProvState last_state = ProvState::Idle;
     static char last_ssid[33] = {};
-    if (!entered && state == last_state && std::strcmp(ap_ssid, last_ssid) == 0) {
+    static char last_ip[16] = {};
+    if (!entered && state == last_state && std::strcmp(ap_ssid, last_ssid) == 0 &&
+        std::strcmp(ip, last_ip) == 0) {
         return;
     }
     last_state = state;
     std::snprintf(last_ssid, sizeof(last_ssid), "%s", ap_ssid);
+    std::snprintf(last_ip, sizeof(last_ip), "%s", ip);
 
     display_copy_bg(true);
     const uint16_t white = Rgb565(245, 248, 252);
@@ -41,10 +49,16 @@ void provision_frame(bool entered) {
         Center(72, line1, 0, white);
         Center(120, "打开 192.168.4.1", 0, white);
         Center(180, "短按取消", 0, label);
+    } else if (ip[0] != '\0') {
+        const int ip_size = font_measure(ip, 1) <= 216 ? 1 : 0;
+        Center(40, "浏览器打开", 0, label);
+        Center(78, ip, ip_size, white);
+        Center(132, "连同一 Wi-Fi", 0, label);
+        Center(180, "长按重新配网", 0, label);
     } else {
-        Center(40, "配网", 2, white);
-        Center(120, "长按开始", 0, label);
-        Center(180, "短按切换", 0, label);
+        Center(48, "配网", 2, white);
+        Center(128, "未联网", 0, label);
+        Center(176, "长按开始配网", 0, label);
     }
 
     display_flush_full();
