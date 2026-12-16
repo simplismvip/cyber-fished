@@ -277,7 +277,6 @@ def main():
     OUT.mkdir(exist_ok=True)
     still = frame(45, date_face, clock_face, label_face, num_face, unit_face)
     still.resize((W * 4, H * 4), Image.NEAREST).save(OUT / "info_best.png")
-    still.save(OUT / "info_best_1x.png")
 
     frames = []
     for i in range(16):

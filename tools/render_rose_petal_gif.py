@@ -215,11 +215,9 @@ def save_gif(frames: list[Image.Image], path: Path, duration: int = 50) -> None:
 
 def main() -> None:
     bg = load_bg_dim()
-    rose = render_rose(bg)
     petal = render_petal(bg)
-    for name, frames in (("rose.gif", rose), ("petal.gif", petal)):
-        save_gif(frames, PREVIEW / name)
-        save_gif(frames, DESKTOP / name)
+    save_gif(petal, PREVIEW / "petal.gif")
+    save_gif(petal, DESKTOP / "petal.gif")
 
 
 if __name__ == "__main__":
