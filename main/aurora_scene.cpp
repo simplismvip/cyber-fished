@@ -2,15 +2,17 @@
 
 #include "fx.hpp"
 
+#include <esp_log.h>
+#include <esp_timer.h>
+
 #include <cstring>
 
 namespace {
 
-constexpr int kHorizon = 156;
-
 struct Curtain {
     uint8_t phase;
     uint8_t freq;
+    uint8_t core;
     uint8_t hot_r;
     uint8_t hot_g;
     uint8_t hot_b;
@@ -19,10 +21,11 @@ struct Curtain {
     uint8_t dim_b;
 };
 
+// core 是亮带在整屏高度上的位置，三道错开，铺满 240 行。
 constexpr Curtain kCurtains[] = {
-    {0, 2, 40, 255, 150, 20, 80, 40},
-    {80, 3, 180, 80, 255, 40, 10, 70},
-    {160, 5, 80, 220, 255, 10, 40, 60},
+    {0, 2, 64, 40, 255, 150, 20, 80, 40},
+    {80, 3, 120, 180, 80, 255, 40, 10, 70},
+    {160, 5, 188, 80, 220, 255, 10, 40, 60},
 };
 
 constexpr uint8_t kStars[][2] = {
@@ -60,48 +63,71 @@ void DrawStar(int x, int y, int tick) {
     Plot(x, y, Rgb565(static_cast<uint8_t>(bri), static_cast<uint8_t>(bri), static_cast<uint8_t>(hi)));
 }
 
-void DrawCurtain(const Curtain& curtain, int tick) {
+struct Column {
+    int top;
+    int thick;
+    int factor;
+    int core;
+    const Curtain* curtain;
+};
+
+void Prepare(Column& col, const Curtain& curtain, int x, int tick) {
+    const int sway = Sin256(x * curtain.freq + tick + curtain.phase);
+    col.top = sway / 5;
+    col.thick = kScreenH - col.top;
+    if (col.thick < 1) {
+        col.thick = 1;
+    }
+    col.factor = 115 + (Sin256(x * 4 - tick * 2 + curtain.phase) + 127) / 2;
+    const int wave = Sin256(x * 2 + curtain.phase + tick / 2) / 6;
+    col.core = curtain.core + wave;
+    col.curtain = &curtain;
+}
+
+void DrawSheets(int tick) {
     for (int x = 0; x < kScreenW; ++x) {
-        const int sway = Sin256(x * curtain.freq + tick + curtain.phase);
-        const int top = 28 + sway / 3;
-        const int thick = 78 + Sin256(x * 2 + curtain.phase + tick / 2) / 4;
-        const int bright = (Sin256(x * 4 - tick * 2 + curtain.phase) + 127) / 2;
-        if (thick <= 0) {
-            continue;
+        Column cols[3];
+        for (int i = 0; i < 3; ++i) {
+            Prepare(cols[i], kCurtains[i], x, tick);
         }
-        const int y0 = top < 0 ? 0 : top;
-        int y1 = top + thick;
-        if (y1 > kScreenH - 36) {
-            y1 = kScreenH - 36;
-        }
-        const int factor = 115 + bright;
-        for (int y = y0; y < y1; ++y) {
-            const int u = (y - top) * 256 / thick;
-            int delta = u - 108;
-            if (delta < 0) {
-                delta = -delta;
+        for (int y = 0; y < kScreenH; ++y) {
+            int r = 0;
+            int g = 0;
+            int b = 0;
+            for (const Column& col : cols) {
+                const int u = (y - col.top) * 256 / col.thick;
+                int delta = u - col.core;
+                if (delta < 0) {
+                    delta = -delta;
+                }
+                int edge = 256 - delta * 21 / 10;
+                if (edge <= 0) {
+                    continue;
+                }
+                if (edge > 256) {
+                    edge = 256;
+                }
+                const int k = edge * col.factor / 256;
+                if (k < 8) {
+                    continue;
+                }
+                r += Channel(col.curtain->dim_r, col.curtain->hot_r, k);
+                g += Channel(col.curtain->dim_g, col.curtain->hot_g, k);
+                b += Channel(col.curtain->dim_b, col.curtain->hot_b, k);
             }
-            int edge = 256 - delta * 21 / 10;
-            if (edge <= 0) {
+            if (r > 255) {
+                r = 255;
+            }
+            if (g > 255) {
+                g = 255;
+            }
+            if (b > 255) {
+                b = 255;
+            }
+            if (r == 0 && g == 0 && b == 0) {
                 continue;
             }
-            if (edge > 256) {
-                edge = 256;
-            }
-            const int k = edge * factor / 256;
-            if (k < 8) {
-                continue;
-            }
-            const int r = Channel(curtain.dim_r, curtain.hot_r, k);
-            const int g = Channel(curtain.dim_g, curtain.hot_g, k);
-            const int b = Channel(curtain.dim_b, curtain.hot_b, k);
             AddPlot(x, y, Rgb565(static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b)));
-            const int mirror = 214 - y;
-            if (mirror >= kHorizon && mirror < kScreenH) {
-                AddPlot(x, mirror,
-                        Rgb565(static_cast<uint8_t>(r / 4), static_cast<uint8_t>(g / 4),
-                               static_cast<uint8_t>(b / 4)));
-            }
         }
     }
 }
@@ -110,18 +136,18 @@ void DrawCurtain(const Curtain& curtain, int tick) {
 
 void aurora_frame(float dt_sec) {
     (void)dt_sec;
+    const int64_t t0 = esp_timer_get_time();
     std::memset(display_fb(), 0, kScreenW * kScreenH * sizeof(uint16_t));
     for (const auto& star : kStars) {
         DrawStar(star[0], star[1], s_tick);
     }
-    for (const Curtain& curtain : kCurtains) {
-        DrawCurtain(curtain, s_tick);
-    }
-    const uint16_t shore = Rgb565(18, 28, 36);
-    uint16_t* row = display_fb() + kHorizon * kScreenW;
-    for (int x = 0; x < kScreenW; ++x) {
-        row[x] = shore;
-    }
+    DrawSheets(s_tick);
     s_tick = static_cast<uint8_t>(s_tick + 4);
     display_flush_full();
+    static bool s_warned = false;
+    const int64_t us = esp_timer_get_time() - t0;
+    if (!s_warned && us > 45000) {
+        s_warned = true;
+        ESP_LOGW("aurora", "一帧 %lld us", static_cast<long long>(us));
+    }
 }
