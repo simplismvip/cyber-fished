@@ -15,6 +15,7 @@
 #include <esp_timer.h>
 
 #include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 
 #include <atomic>
@@ -496,7 +497,57 @@ void TransferTask(void*) {
     vTaskDelete(nullptr);
 }
 
+struct Commit {
+    uint8_t* blob;
+    SemaphoreHandle_t done;
+    bool ok;
+};
+
+void CommitTask(void* arg) {
+    auto* job = static_cast<Commit*>(arg);
+    FillHeader(job->blob, job->blob + kHeader);
+    job->ok = WritePart(job->blob, static_cast<size_t>(kBlob));
+    std::free(job->blob);
+    job->blob = nullptr;
+    if (job->ok) {
+        s_drawn = false;
+        ShowMessage("已换上", 1600);
+        ESP_LOGI(kTag, "手机直接写入照片");
+    } else {
+        ShowMessage("写入失败", 2500);
+        ESP_LOGE(kTag, "手机照片写入失败");
+    }
+    xSemaphoreGive(job->done);
+    vTaskDelete(nullptr);
+}
+
 }  // namespace
+
+bool photo_commit_upload(uint8_t* blob) {
+    if (blob == nullptr) {
+        return false;
+    }
+    if (s_task_busy.load() || s_writing.load()) {
+        std::free(blob);
+        return false;
+    }
+    Commit job{blob, xSemaphoreCreateBinary(), false};
+    if (job.done == nullptr) {
+        std::free(blob);
+        ShowMessage("内存不够", 2500);
+        return false;
+    }
+    if (xTaskCreate(CommitTask, "photo_wr", 8192, &job, 4, nullptr) != pdPASS) {
+        std::free(blob);
+        vSemaphoreDelete(job.done);
+        ShowMessage("内存不够", 2500);
+        return false;
+    }
+    const bool finished = xSemaphoreTake(job.done, pdMS_TO_TICKS(15000)) == pdTRUE;
+    const bool ok = finished && job.ok;
+    vSemaphoreDelete(job.done);
+    return ok;
+}
 
 bool photo_waiting() { return s_mode == Mode::Wait; }
 

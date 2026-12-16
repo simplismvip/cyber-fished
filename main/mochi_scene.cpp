@@ -3,11 +3,15 @@
 #include "aht20.hpp"
 #include "fx.hpp"
 #include "mic.hpp"
+#include "wifi_time.hpp"
 
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <nvs.h>
 
+#include <atomic>
 #include <cstring>
+#include <ctime>
 
 namespace {
 
@@ -39,7 +43,6 @@ constexpr int kBeatTalk = 48;
 constexpr int kBeatLoud = 150;
 constexpr int kBeatOnset = 35;
 constexpr int kTalkMs = 1600;
-constexpr int kQuietSleepMs = 12000;
 constexpr int kMicArmMs = 400;
 
 enum class Clip : uint8_t {
@@ -61,11 +64,6 @@ enum class Clip : uint8_t {
     Cold,
     Humid,
     Dry,
-};
-
-constexpr Clip kIdle[] = {
-    Clip::Happy, Clip::Sway,   Clip::Curious, Clip::Sprout, Clip::Shy,  Clip::Heart,
-    Clip::Hop,   Clip::Yawn,   Clip::Bounce,  Clip::Daze,   Clip::Nap,  Clip::Sleep,
 };
 
 Clip s_clip = Clip::Bounce;
@@ -90,6 +88,42 @@ int s_frames = 0;
 int s_draw_sum = 0;
 int s_draw_max = 0;
 int64_t s_log_at = 0;
+
+constexpr uint8_t kActWake = 1;
+constexpr uint8_t kActPoke = 2;
+constexpr uint8_t kActHello = 3;
+constexpr uint8_t kActNight = 4;
+constexpr int64_t kCompanyUs = 12000000;
+
+std::atomic<uint8_t> s_pet_act{0};
+std::atomic<int64_t> s_pet_seen_us{0};
+bool s_night = false;
+bool s_company = false;
+bool s_was_company = false;
+bool s_hello_follow = false;
+int s_poke_lock = 0;
+int s_energy = 64;
+int s_social = 80;
+int s_bond = 0;
+int s_energy_acc = 0;
+int s_social_acc = 0;
+int s_drowsy = 0;
+int s_drowsy_phase = 0;
+int s_greet_ms = 0;
+bool s_sleep_noted = false;
+bool s_nvs_ready = false;
+uint8_t s_hours[24] = {};
+
+struct Pub {
+    char line[96];
+    uint8_t energy;
+    uint8_t bond;
+    uint8_t social;
+    uint8_t company;
+    uint8_t asleep;
+};
+Pub s_pub[2] = {};
+std::atomic<uint8_t> s_pub_i{0};
 
 int Duration(Clip clip) {
     switch (clip) {
@@ -130,15 +164,246 @@ void Begin(Clip clip, bool interrupt) {
     }
 }
 
-void PickIdle() {
-    Clip next = s_clip;
-    for (int n = 0; n < 4; ++n) {
-        next = kIdle[s_rng.Upto(static_cast<int>(sizeof(kIdle) / sizeof(kIdle[0])))];
-        if (next != s_clip) {
-            break;
-        }
+int HourNow() {
+    if (!time_valid()) {
+        return -1;
+    }
+    const time_t now = time(nullptr);
+    struct tm tm_now = {};
+    localtime_r(&now, &tm_now);
+    if (tm_now.tm_hour < 0 || tm_now.tm_hour > 23) {
+        return -1;
+    }
+    return tm_now.tm_hour;
+}
+
+void LoadPet() {
+    if (s_nvs_ready) {
+        return;
+    }
+    s_nvs_ready = true;
+    nvs_handle_t handle = 0;
+    if (nvs_open("mochi", NVS_READONLY, &handle) != ESP_OK) {
+        return;
+    }
+    uint8_t bond = 0;
+    if (nvs_get_u8(handle, "bond", &bond) == ESP_OK) {
+        s_bond = bond;
+    }
+    size_t len = sizeof(s_hours);
+    nvs_get_blob(handle, "hours", s_hours, &len);
+    nvs_close(handle);
+}
+
+void SaveBond() {
+    nvs_handle_t handle = 0;
+    if (nvs_open("mochi", NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_u8(handle, "bond", static_cast<uint8_t>(s_bond)) == ESP_OK) {
+        nvs_commit(handle);
+    }
+    nvs_close(handle);
+}
+
+void AddBond(int n) {
+    LoadPet();
+    s_bond += n;
+    if (s_bond > 100) {
+        s_bond = 100;
+    }
+    if (s_bond < 0) {
+        s_bond = 0;
+    }
+    SaveBond();
+}
+
+void NoteSleep() {
+    if (s_sleep_noted) {
+        return;
+    }
+    s_sleep_noted = true;
+    const int hour = HourNow();
+    if (hour < 0) {
+        return;
+    }
+    if (s_hours[hour] < 20) {
+        s_hours[hour]++;
+    }
+    nvs_handle_t handle = 0;
+    if (nvs_open("mochi", NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_blob(handle, "hours", s_hours, sizeof(s_hours)) == ESP_OK) {
+        nvs_commit(handle);
+    }
+    nvs_close(handle);
+}
+
+void LeaveSleep() {
+    s_sleep_hold = false;
+    s_drowsy_phase = 0;
+    s_drowsy = 0;
+}
+
+int TargetEnergy() {
+    int target = 62;
+    const int hour = HourNow();
+    if (hour >= 7 && hour < 11) {
+        target = 86;
+    } else if (hour >= 11 && hour < 18) {
+        target = 72;
+    } else if (hour >= 18 && hour < 22) {
+        target = 46;
+    } else if (hour >= 0) {
+        target = 24;
+    }
+    if (hour >= 0 && s_hours[hour] >= 4) {
+        target -= 16;
+    }
+    if (s_company) {
+        target += 14;
+    }
+    if (s_hot || s_wet) {
+        target -= 14;
+    }
+    if (target < 8) {
+        target = 8;
+    }
+    if (target > 100) {
+        target = 100;
+    }
+    return target;
+}
+
+void LifePick() {
+    Clip next = Clip::Sway;
+    if (s_energy > 76) {
+        constexpr Clip kHi[] = {Clip::Happy, Clip::Sway, Clip::Bounce, Clip::Hop, Clip::Sprout};
+        next = kHi[s_rng.Upto(5)];
+    } else if (s_company) {
+        constexpr Clip kWith[] = {Clip::Sway, Clip::Curious, Clip::Daze, Clip::Happy, Clip::Heart};
+        next = kWith[s_rng.Upto(5)];
+    } else if (s_energy < 40) {
+        constexpr Clip kLow[] = {Clip::Daze, Clip::Sway, Clip::Sprout, Clip::Yawn};
+        next = kLow[s_rng.Upto(4)];
+    } else {
+        constexpr Clip kMid[] = {Clip::Sway, Clip::Curious, Clip::Daze, Clip::Happy, Clip::Sprout};
+        next = kMid[s_rng.Upto(5)];
+    }
+    if (next == s_clip) {
+        next = Clip::Sway;
     }
     Begin(next, false);
+    if (next == Clip::Daze || next == Clip::Sway) {
+        s_dur += s_dur;
+    }
+}
+
+const char* SayLine() {
+    if (s_poke_lock > 0) {
+        return "被戳得不好意思了，想自己待一会儿。";
+    }
+    if (s_night) {
+        return "已经睡了。你再打开这个页面，它会醒。";
+    }
+    if (s_sleep_hold || s_clip == Clip::Sleep) {
+        const int hour = HourNow();
+        if (hour >= 0 && s_hours[hour] >= 4) {
+            return "这个点它常常会睡。";
+        }
+        return "它睡了，呼吸变得很轻。";
+    }
+    if (s_hot) {
+        return "有点热，在给自己扇风。";
+    }
+    if (s_cold) {
+        return "缩成一团，有点冷。";
+    }
+    if (s_wet) {
+        return "空气潮潮的，它懒得动。";
+    }
+    if (s_dry) {
+        return "嘴巴有点干。";
+    }
+    if (s_clip == Clip::Surprised || s_clip == Clip::Loud) {
+        return "吓了一跳。";
+    }
+    if (s_clip == Clip::Hop || s_clip == Clip::Bounce) {
+        return "嘿嘿。";
+    }
+    if (s_greet_ms > 0) {
+        return "嗯，听见你了。";
+    }
+    if (s_drowsy_phase > 0 || s_clip == Clip::Yawn || s_clip == Clip::Nap) {
+        return "眼皮有点沉。";
+    }
+    if (s_company && s_bond >= 30) {
+        return "它记得你常来，就这么陪着。";
+    }
+    if (s_company) {
+        return "你在的时候，它就安静地陪着。";
+    }
+    if (s_energy > 76) {
+        return "今天精神不错，自己蹦了一下。";
+    }
+    if (s_energy < 36) {
+        return "屋子里静静的。";
+    }
+    return "在发呆，偶尔看看头顶的芽。";
+}
+
+void Publish() {
+    const uint8_t next = static_cast<uint8_t>(s_pub_i.load() ^ 1u);
+    Pub& slot = s_pub[next];
+    std::strncpy(slot.line, SayLine(), sizeof(slot.line) - 1);
+    slot.line[sizeof(slot.line) - 1] = '\0';
+    slot.energy = static_cast<uint8_t>(s_energy);
+    slot.bond = static_cast<uint8_t>(s_bond);
+    slot.social = static_cast<uint8_t>(s_social);
+    slot.company = s_company ? 1 : 0;
+    slot.asleep = (s_night || s_sleep_hold) ? 1 : 0;
+    s_pub_i.store(next);
+}
+
+bool ClimateActive();
+
+void Drift(int dt) {
+    if (s_greet_ms > 0) {
+        s_greet_ms -= dt;
+        if (s_greet_ms < 0) {
+            s_greet_ms = 0;
+        }
+    }
+    s_energy_acc += dt;
+    if (s_energy_acc >= 1600) {
+        s_energy_acc = 0;
+        const int target = TargetEnergy();
+        if (s_energy < target) {
+            s_energy++;
+        } else if (s_energy > target) {
+            s_energy--;
+        }
+        if (s_quiet_ms > 8000 && !s_company && s_energy > 8) {
+            s_energy--;
+        }
+    }
+    s_social_acc += dt;
+    if (s_social_acc >= 8000 && s_poke_lock <= 0) {
+        s_social_acc = 0;
+        if (s_social < 100) {
+            s_social += 8;
+            if (s_social > 100) {
+                s_social = 100;
+            }
+        }
+    }
+    const bool can_doze = !s_company && !s_night && !ClimateActive() && !s_interrupt && s_energy <= 28;
+    if (can_doze) {
+        s_drowsy += dt;
+    } else if (s_drowsy_phase == 0) {
+        s_drowsy = 0;
+    }
 }
 
 const char* ClipName(Clip clip) {
@@ -250,7 +515,6 @@ void UpdateMic(int dt) {
         s_refract -= dt;
     }
     if (!mic_live()) {
-        s_sleep_hold = false;
         s_quiet_ms = 0;
         s_talk_ms = 0;
         s_prev_beat = 0;
@@ -263,7 +527,7 @@ void UpdateMic(int dt) {
         return;
     }
     if (s_sleep_hold && beat >= kBeatTalk && s_clip != Clip::Surprised && s_clip != Clip::Loud) {
-        s_sleep_hold = false;
+        LeaveSleep();
         s_quiet_ms = 0;
         s_refract = 2000;
         Begin(Clip::Surprised, true);
@@ -289,10 +553,6 @@ void UpdateMic(int dt) {
     }
     if (beat <= kBeatQuiet) {
         s_quiet_ms += dt;
-        if (s_quiet_ms >= kQuietSleepMs && !s_sleep_hold && !ClimateActive() && !s_interrupt) {
-            s_sleep_hold = true;
-            Begin(Clip::Sleep, false);
-        }
     } else {
         s_quiet_ms = 0;
     }
@@ -306,6 +566,19 @@ void Advance(int dt) {
             return;
         }
         s_interrupt = false;
+        if (s_hello_follow) {
+            s_hello_follow = false;
+            Begin(Clip::Happy, false);
+            return;
+        }
+    }
+    if (s_night) {
+        if (s_clip != Clip::Sleep) {
+            Begin(Clip::Sleep, false);
+        } else if (s_ms >= s_dur) {
+            s_ms = 0;
+        }
+        return;
     }
     if (ClimateActive()) {
         const Clip mood = ClimateClip();
@@ -317,7 +590,7 @@ void Advance(int dt) {
         return;
     }
     if (IsClimate(s_clip)) {
-        PickIdle();
+        LifePick();
         return;
     }
     if (s_sleep_hold) {
@@ -328,9 +601,31 @@ void Advance(int dt) {
         }
         return;
     }
+    if (s_drowsy_phase == 1 && s_clip == Clip::Yawn && s_ms >= s_dur) {
+        s_drowsy_phase = 2;
+        Begin(Clip::Nap, false);
+        return;
+    }
+    if (s_drowsy_phase == 2 && s_clip == Clip::Nap && s_ms >= s_dur) {
+        if (s_energy <= 28 && !s_company && !ClimateActive()) {
+            s_drowsy_phase = 3;
+            s_sleep_hold = true;
+            NoteSleep();
+            Begin(Clip::Sleep, false);
+        } else {
+            s_drowsy_phase = 0;
+            LifePick();
+        }
+        return;
+    }
     if (s_skip || s_ms >= s_dur) {
         s_skip = false;
-        PickIdle();
+        if (s_drowsy_phase == 0 && s_drowsy >= 22000) {
+            s_drowsy_phase = 1;
+            Begin(Clip::Yawn, false);
+            return;
+        }
+        LifePick();
     }
 }
 
@@ -745,32 +1040,106 @@ void mochi_next() {
     s_skip = true;
 }
 
-void mochi_frame(float dt_sec, bool entered) {
-    if (entered) {
-        s_clock = 0;
-        s_interrupt = false;
-        s_sleep_hold = false;
-        s_skip = false;
-        s_hot = false;
-        s_cold = false;
-        s_wet = false;
-        s_dry = false;
-        s_quiet_ms = 0;
-        s_talk_ms = 0;
-        s_refract = 0;
+void mochi_pet(MochiPet kind) {
+    const int64_t now = esp_timer_get_time();
+    if (kind == MochiPet::Here) {
+        s_pet_seen_us.store(now);
+        return;
+    }
+    uint8_t act = kActWake;
+    if (kind == MochiPet::Poke) {
+        act = kActPoke;
+    } else if (kind == MochiPet::Hello) {
+        act = kActHello;
+    } else if (kind == MochiPet::Night) {
+        act = kActNight;
+    }
+    s_pet_act.store(act);
+    if (kind != MochiPet::Night) {
+        s_pet_seen_us.store(now);
+    }
+}
+
+void ApplyPet(int dt) {
+    const int64_t now = esp_timer_get_time();
+    const int64_t seen = s_pet_seen_us.load();
+    s_company = seen > 0 && now - seen < kCompanyUs;
+    if (s_poke_lock > 0) {
+        s_poke_lock -= dt;
+        if (s_poke_lock < 0) {
+            s_poke_lock = 0;
+        }
+    }
+    const uint8_t act = s_pet_act.exchange(0);
+    if (act == kActNight) {
+        if (!s_night) {
+            NoteSleep();
+        }
+        s_night = true;
+        s_hello_follow = false;
+        s_greet_ms = 0;
+        LeaveSleep();
+        Begin(Clip::Sleep, false);
+    } else if (act == kActPoke) {
+        if (s_poke_lock <= 0) {
+            s_night = false;
+            s_sleep_noted = false;
+            LeaveSleep();
+            s_hello_follow = false;
+            s_greet_ms = 0;
+            s_social -= 22;
+            AddBond(1);
+            if (s_social < 28) {
+                s_social = 28;
+                s_poke_lock = 12000;
+                s_social_acc = 0;
+                Begin(Clip::Shy, true);
+            } else {
+                Begin(Clip::Hop, true);
+            }
+        }
+    } else if (act == kActHello) {
+        s_night = false;
+        s_sleep_noted = false;
+        LeaveSleep();
+        s_hello_follow = true;
+        s_greet_ms = 4500;
+        if (s_social > 8) {
+            s_social -= 6;
+        }
+        AddBond(1);
+        Begin(Clip::Surprised, true);
+    } else if (act == kActWake) {
+        s_night = false;
+        s_sleep_noted = false;
+        LeaveSleep();
+        if (!s_was_company) {
+            s_hello_follow = false;
+            AddBond(2);
+            Begin(Clip::Curious, true);
+        }
+    }
+    if (!s_was_company && s_company && act == 0) {
+        AddBond(1);
+    }
+    s_was_company = s_company;
+}
+
+void mochi_live(float dt_sec, bool visible, bool entered) {
+    LoadPet();
+    if (entered && visible) {
         s_mic_arm = kMicArmMs;
         s_prev_beat = 0;
         s_rng.s = static_cast<uint32_t>(esp_timer_get_time()) | 1u;
-        s_frames = 0;
-        s_draw_sum = 0;
-        s_draw_max = 0;
-        s_log_at = esp_timer_get_time();
-        Begin(Clip::Bounce, false);
+        if (!s_night && !s_sleep_hold) {
+            Begin(Clip::Bounce, false);
+        }
         mic_on_enter();
         ESP_LOGI(kTag, "enter");
     }
-
-    mic_poll(dt_sec);
+    if (visible) {
+        mic_poll(dt_sec);
+    }
 
     int dt = static_cast<int>(dt_sec * 1000.0f);
     if (dt < 1) {
@@ -779,10 +1148,36 @@ void mochi_frame(float dt_sec, bool entered) {
         dt = 80;
     }
     s_clock += dt;
+    ApplyPet(dt);
+    Drift(dt);
     UpdateClimate();
-    UpdateMic(dt);
+    if (visible) {
+        UpdateMic(dt);
+    }
     Advance(dt);
+    Publish();
+}
 
+void mochi_status(MochiStatus* out) {
+    if (out == nullptr) {
+        return;
+    }
+    const Pub& slot = s_pub[s_pub_i.load()];
+    std::memcpy(out->line, slot.line, sizeof(out->line));
+    out->energy = slot.energy;
+    out->bond = slot.bond;
+    out->social = slot.social;
+    out->company = slot.company;
+    out->asleep = slot.asleep;
+    if (out->line[0] == '\0') {
+        std::strncpy(out->line, "它在。", sizeof(out->line) - 1);
+        out->line[sizeof(out->line) - 1] = '\0';
+    }
+}
+
+void mochi_frame(float dt_sec, bool entered) {
+    (void)dt_sec;
+    (void)entered;
     const int64_t t0 = esp_timer_get_time();
     std::memset(display_fb(), 0, kScreenW * kScreenH * sizeof(uint16_t));
     Draw(MakePose());

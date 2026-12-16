@@ -488,7 +488,10 @@ def render_font():
                "配网成功重启长开打始功…0123456789. BOOT Fished-ABCDEF", FONT_PATH, 0),
         (1, 32, "0123456789:.-°C%配网成功", FONT_PATH, 0),
         (2, 64, "0123456789:配网", FONT_PATH, 0),
-        (3, 40, "新年快乐生日", FONT_PATH, 0),
+        # 庆祝语。圆体粗字在 1-bit 下仍站得住。一行大约 210 像素，放不下就拆成两行。
+        (3, 36,
+         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!?.,'-&",
+         "/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf", 0),
         # 信息页：日期、粗时钟、小标题、粗数字、小单位。index 1 是黑体-简。
         (4, 16, "0123456789年月日", FONT_PATH, 1),
         (5, 48, "0123456789:-", FONT_MEDIUM, 1),

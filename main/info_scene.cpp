@@ -212,6 +212,10 @@ void info_frame(bool force) {
     }
     DrawCardText(0, "温度", temp_num, temp_unit);
     DrawCardText(1, "湿度", humid_num, humid_unit);
+    char ip[16] = {};
+    if (wifi_ip(ip, sizeof(ip))) {
+        CenterText(128, ip, 0, label);
+    }
     DrawHills();
     DrawStarList(kStars, sizeof(kStars) / sizeof(kStars[0]));
     ++s_twinkle;

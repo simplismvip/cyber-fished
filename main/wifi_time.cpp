@@ -23,6 +23,7 @@ constexpr const char* kNvsSsid = "ssid";
 constexpr const char* kNvsPass = "pass";
 
 std::atomic<bool> s_up{false};
+std::atomic<uint32_t> s_ip_addr{0};
 bool s_sntp = false;
 bool s_wifi_inited = false;
 // wifi_start() 可重入（取消配网后要回到 STA），netif 和事件处理器只建一次。
@@ -43,13 +44,16 @@ void StartSntp() {
     ESP_LOGI(kTag, "sntp started");
 }
 
-void OnEvent(void*, esp_event_base_t base, int32_t id, void*) {
+void OnEvent(void*, esp_event_base_t base, int32_t id, void* data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_up = false;
+        s_ip_addr.store(0);
         esp_wifi_connect();
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && data != nullptr) {
+        const auto* ev = static_cast<ip_event_got_ip_t*>(data);
+        s_ip_addr.store(ev->ip_info.ip.addr);
         s_up = true;
         ESP_LOGI(kTag, "got ip");
         StartSntp();
@@ -136,6 +140,20 @@ void wifi_start() {
 }
 
 bool wifi_connected() { return s_up.load(); }
+
+bool wifi_ip(char* buf, size_t len) {
+    if (buf == nullptr || len == 0) {
+        return false;
+    }
+    buf[0] = '\0';
+    const uint32_t addr = s_ip_addr.load();
+    if (addr == 0) {
+        return false;
+    }
+    esp_ip4_addr_t ip = {};
+    ip.addr = addr;
+    return esp_ip4addr_ntoa(&ip, buf, static_cast<int>(len)) != nullptr && buf[0] != '\0';
+}
 
 bool time_valid() {
     const time_t now = time(nullptr);

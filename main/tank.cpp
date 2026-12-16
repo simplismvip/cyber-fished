@@ -8,6 +8,7 @@
 #include <esp_log.h>
 #include <esp_random.h>
 
+#include <atomic>
 #include <cmath>
 
 namespace {
@@ -89,6 +90,7 @@ float s_jelly_wait = 8;
 float s_bubble_timer = 0.4f;
 int s_frames = 0;
 float s_fps_acc = 0;
+std::atomic<uint8_t> s_feed_req{0};
 
 float Randf(float a, float b) {
     return a + (static_cast<float>(esp_random()) / 4294967295.0f) * (b - a);
@@ -503,6 +505,18 @@ void tank_init() {
     }
 }
 
+void tank_request_feed() { s_feed_req.store(1); }
+
+int tank_food_count() {
+    int n = 0;
+    for (const Mover& p : s_pellets) {
+        if (p.on) {
+            ++n;
+        }
+    }
+    return n;
+}
+
 void tank_feed() {
     int spawned = 0;
     for (Mover& p : s_pellets) {
@@ -520,6 +534,9 @@ void tank_feed() {
 }
 
 void tank_frame(float dt, bool fresh_background) {
+    if (s_feed_req.exchange(0) != 0) {
+        tank_feed();
+    }
     if (dt > 0.1f) {
         dt = 0.1f;
     }

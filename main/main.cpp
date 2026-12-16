@@ -29,6 +29,7 @@
 #include "plasma_scene.hpp"
 #include "flower_scene.hpp"
 #include "mochi_scene.hpp"
+#include "pet_http.hpp"
 #include "wifi_time.hpp"
 
 #include <esp_heap_caps.h>
@@ -83,9 +84,9 @@ const char* SceneName(uint8_t scene) {
         case 11:
             return "clock";
         case 13:
-            return "year";
+            return "cheer";
         case 14:
-            return "birth";
+            return "cheer";
         case 15:
             return "photo";
         case 16:
@@ -112,7 +113,7 @@ const char* SceneName(uint8_t scene) {
 uint8_t NextScene(uint8_t cur) {
     // 照片之后接新场景，配网留在轮播最后。
     constexpr uint8_t kCycle[] = {
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 16,
+        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23, 16,
     };
     constexpr int n = static_cast<int>(sizeof(kCycle));
     for (int i = 0; i < n; ++i) {
@@ -171,8 +172,8 @@ extern "C" void app_main(void) {
     ESP_LOGW(kTag, "SCENE_BENCH on: auto-cycle %u scenes", static_cast<unsigned>(kSceneCount));
 #else
     uint8_t scene = LoadScene();
-    // 12 是已去掉的爱心。编号留空，避免后面的场景号错位。
-    if (scene == 12) {
+    // 12 是已去掉的爱心，14 是并进庆祝的生日。编号留空，避免后面的场景号错位。
+    if (scene == 12 || scene == 14) {
         scene = 13;
         SaveScene(scene);
     }
@@ -218,6 +219,7 @@ extern "C" void app_main(void) {
         }
 
         aht20_poll();
+        pet_http_poll();
         if (scene != kPhoto && photo_waiting()) {
             photo_cancel();
         }
@@ -325,6 +327,8 @@ extern "C" void app_main(void) {
         if (scene != kPhoto) {
             photo_release();
         }
+        desk_note_scene(scene);
+        mochi_live(dt, scene == 23, scene == 23 && entered);
         if (scene == 0) {
             tank_frame(dt, entered);
         } else if (scene == 1) {
@@ -349,10 +353,8 @@ extern "C" void app_main(void) {
             petal_frame(dt);
         } else if (scene == 11) {
             clock_frame(dt);
-        } else if (scene == 13) {
+        } else if (scene == 13 || scene == 14) {
             count_year_frame(dt, entered);
-        } else if (scene == 14) {
-            count_birth_frame(dt, entered);
         } else if (scene == kPhoto) {
             if (entered) {
                 photo_on_enter();

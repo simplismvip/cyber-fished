@@ -1,5 +1,7 @@
 #include "wifi_provision.hpp"
 
+#include "pet_http.hpp"
+
 #include "wifi_time.hpp"
 
 #include <esp_event.h>
@@ -242,6 +244,9 @@ bool wifi_provision_start() {
         ESP_LOGW(kTag, "portal already up (state %d)", static_cast<int>(s_state));
         return true;
     }
+
+    // 配网页面也用 80 端口。先停掉团子的页面，避免两个服务抢同一个端口。
+    pet_http_stop();
 
     // 只停 STA，NVS 凭证原样保留：配网失败或用户取消时还能连回原网络。
     // 凭证只在 SavePost 收到新值并写入成功时才被覆盖。

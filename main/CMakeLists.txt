@@ -7,6 +7,7 @@ idf_component_register(
         "aht20.cpp"
         "wifi_time.cpp"
         "wifi_provision.cpp"
+        "pet_http.cpp"
         "button.cpp"
         "status_led.cpp"
         "tank.cpp"

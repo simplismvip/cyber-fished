@@ -3,6 +3,9 @@
 #include "assets.hpp"
 #include "display.hpp"
 
+#include <nvs.h>
+
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -13,20 +16,14 @@ namespace {
 constexpr int kPool = 176;
 constexpr int kRing = 24;
 constexpr float kTick = 1.0f;
-constexpr int kTicks = 10;
 constexpr float kFinale = 4.5f;
-constexpr float kPeriod = kTicks * kTick + kFinale;
 constexpr int kNumY = 120;
 
 constexpr int8_t kRingX[kRing] = {64, 62, 55, 45, 32, 17, 0, -17, -32, -45, -55, -62, -64, -62, -55, -45, -32, -17, 0, 17, 32, 45, 55, 62};
 constexpr int8_t kRingY[kRing] = {0, 17, 32, 45, 55, 62, 64, 62, 55, 45, 32, 17, 0, -17, -32, -45, -55, -62, -64, -62, -55, -45, -32, -17};
 
-constexpr uint8_t kYear[5][3] = {
-    {255, 210, 72}, {255, 250, 232}, {110, 216, 255}, {255, 72, 96}, {255, 150, 48},
-};
-constexpr uint8_t kBirth[5][3] = {
-    {255, 126, 176}, {255, 214, 96}, {255, 246, 232}, {255, 78, 132}, {255, 176, 206},
-};
+constexpr int kLineMax = 216;
+constexpr int kWordsMax = 16;
 
 struct Spark {
     int16_t x;
@@ -41,7 +38,16 @@ Spark* s_sparks = nullptr;
 uint32_t s_rng = 0xC0FFEEU;
 float s_time = 0;
 int s_mark = -1;
-bool s_birth = false;
+char s_words[2][kWordsMax + 1] = {"Happy New Year", "Happy New Year"};
+std::atomic<uint8_t> s_words_i{0};
+std::atomic<uint32_t> s_ink{0xFFC14Au};
+std::atomic<uint8_t> s_from{10};
+std::atomic<uint8_t> s_to{1};
+std::atomic<bool> s_restart{false};
+std::atomic<bool> s_ready{false};
+uint8_t s_pal[5][3] = {
+    {255, 193, 74}, {255, 236, 210}, {255, 214, 140}, {180, 120, 40}, {120, 72, 24},
+};
 
 bool EnsureBuf() {
     if (s_sparks != nullptr) {
@@ -61,7 +67,32 @@ uint8_t Rnd() {
     return static_cast<uint8_t>(s_rng >> 16);
 }
 
-const uint8_t* Palette() { return s_birth ? &kBirth[0][0] : &kYear[0][0]; }
+const uint8_t* Palette() { return &s_pal[0][0]; }
+
+uint8_t Mix(uint8_t c, uint8_t toward, int amt) {
+    return static_cast<uint8_t>((c * (255 - amt) + toward * amt) / 255);
+}
+
+void ApplyInk(uint32_t ink) {
+    const uint8_t r = static_cast<uint8_t>((ink >> 16) & 0xFF);
+    const uint8_t g = static_cast<uint8_t>((ink >> 8) & 0xFF);
+    const uint8_t b = static_cast<uint8_t>(ink & 0xFF);
+    s_pal[0][0] = r;
+    s_pal[0][1] = g;
+    s_pal[0][2] = b;
+    s_pal[1][0] = Mix(r, 255, 170);
+    s_pal[1][1] = Mix(g, 255, 170);
+    s_pal[1][2] = Mix(b, 255, 170);
+    s_pal[2][0] = Mix(r, 255, 70);
+    s_pal[2][1] = Mix(g, 255, 70);
+    s_pal[2][2] = Mix(b, 255, 70);
+    s_pal[3][0] = static_cast<uint8_t>(r * 3 / 5);
+    s_pal[3][1] = static_cast<uint8_t>(g * 3 / 5);
+    s_pal[3][2] = static_cast<uint8_t>(b * 3 / 5);
+    s_pal[4][0] = static_cast<uint8_t>(r * 2 / 5);
+    s_pal[4][1] = static_cast<uint8_t>(g * 2 / 5);
+    s_pal[4][2] = static_cast<uint8_t>(b * 2 / 5);
+}
 
 void Plot(int x, int y, uint16_t color) {
     if (static_cast<unsigned>(x) >= kScreenW || static_cast<unsigned>(y) >= kScreenH) {
@@ -119,7 +150,7 @@ void BoomAround(int cx, int cy) {
     Burst(cx, cy, 1, 28, 200);
     Burst(cx - 62, cy - 36, 0, 16, 156);
     Burst(cx + 62, cy - 28, 3, 16, 156);
-    Burst(cx, cy - 58, s_birth ? 4 : 2, 14, 140);
+    Burst(cx, cy - 58, 2, 14, 140);
 }
 
 void StepSparks() {
@@ -200,26 +231,187 @@ void DrawPop(const char* text, int size, int cy, uint16_t glow, uint16_t ink, fl
     font_draw_pop(text, size, kScreenW / 2, y, face, scale, bold);
 }
 
-void Run(float dt_sec, bool entered, bool birth) {
+bool OkChar(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == ' ' || c == '!' || c == '?' ||
+           c == '.' || c == ',' || c == '\'' || c == '-' || c == '&';
+}
+
+void CleanWords(char* dst, const char* src) {
+    int n = 0;
+    bool space = true;
+    for (int i = 0; src != nullptr && src[i] != 0 && n < kWordsMax; ++i) {
+        const char c = src[i];
+        if (!OkChar(c)) {
+            continue;
+        }
+        if (c == ' ') {
+            if (space) {
+                continue;
+            }
+            space = true;
+        } else {
+            space = false;
+        }
+        dst[n++] = c;
+    }
+    while (n > 0 && dst[n - 1] == ' ') {
+        --n;
+    }
+    dst[n] = 0;
+    if (n == 0) {
+        std::snprintf(dst, kWordsMax + 1, "Happy New Year");
+    }
+}
+
+void PublishWords(const char* words) {
+    const uint8_t next = static_cast<uint8_t>(s_words_i.load() ^ 1);
+    std::snprintf(s_words[next], sizeof(s_words[next]), "%s", words);
+    s_words_i.store(next);
+}
+
+void SaveCfg(const char* words, uint32_t ink, uint8_t from, uint8_t to) {
+    nvs_handle_t handle = 0;
+    if (nvs_open("count", NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    nvs_set_str(handle, "words", words);
+    nvs_set_u32(handle, "ink", ink);
+    nvs_set_u8(handle, "from", from);
+    nvs_set_u8(handle, "to", to);
+    nvs_commit(handle);
+    nvs_close(handle);
+}
+
+void LoadCfg() {
+    if (s_ready.load()) {
+        return;
+    }
+    nvs_handle_t handle = 0;
+    char words[kWordsMax + 1] = "Happy New Year";
+    uint32_t ink = 0xFFC14Au;
+    uint8_t from = 10;
+    uint8_t to = 1;
+    if (nvs_open("count", NVS_READONLY, &handle) == ESP_OK) {
+        size_t len = sizeof(words);
+        if (nvs_get_str(handle, "words", words, &len) != ESP_OK) {
+            std::snprintf(words, sizeof(words), "Happy New Year");
+        }
+        nvs_get_u32(handle, "ink", &ink);
+        nvs_get_u8(handle, "from", &from);
+        nvs_get_u8(handle, "to", &to);
+        nvs_close(handle);
+    }
+    char clean[kWordsMax + 1];
+    CleanWords(clean, words);
+    PublishWords(clean);
+    if (from > 60) {
+        from = 60;
+    }
+    if (to > 60) {
+        to = 60;
+    }
+    if (s_ready.load()) {
+        return;
+    }
+    s_ink.store(ink);
+    s_from.store(from);
+    s_to.store(to);
+    s_ready.store(true);
+}
+
+int Steps() {
+    const int from = s_from.load();
+    const int to = s_to.load();
+    int n = to >= from ? to - from : from - to;
+    n += 1;
+    if (n > 61) {
+        n = 61;
+    }
+    return n;
+}
+
+void SplitLines(const char* text, char* top, char* bot, bool* two) {
+    *two = false;
+    top[0] = 0;
+    bot[0] = 0;
+    if (font_measure(text, 3) <= kLineMax) {
+        std::snprintf(top, kWordsMax + 1, "%s", text);
+        return;
+    }
+    int best = -1;
+    int best_gap = 10000;
+    for (int i = 0; text[i] != 0; ++i) {
+        if (text[i] != ' ') {
+            continue;
+        }
+        char left[kWordsMax + 1];
+        char right[kWordsMax + 1];
+        const int ln = i < kWordsMax ? i : kWordsMax;
+        std::memcpy(left, text, static_cast<size_t>(ln));
+        left[ln] = 0;
+        std::snprintf(right, sizeof(right), "%s", text + i + 1);
+        if (left[0] == 0 || right[0] == 0) {
+            continue;
+        }
+        const int lw = font_measure(left, 3);
+        const int rw = font_measure(right, 3);
+        if (lw > kLineMax || rw > kLineMax) {
+            continue;
+        }
+        const int gap = lw > rw ? lw - rw : rw - lw;
+        if (gap < best_gap) {
+            best_gap = gap;
+            best = i;
+        }
+    }
+    if (best < 0) {
+        std::snprintf(top, kWordsMax + 1, "%s", text);
+        return;
+    }
+    const int ln = best < kWordsMax ? best : kWordsMax;
+    std::memcpy(top, text, static_cast<size_t>(ln));
+    top[ln] = 0;
+    std::snprintf(bot, kWordsMax + 1, "%s", text + best + 1);
+    *two = true;
+}
+
+void DrawLine(const char* text, int y, uint16_t glow, uint16_t face, int scale) {
+    font_draw_pop(text, 3, kScreenW / 2, y, glow, scale, 2);
+    font_draw_pop(text, 3, kScreenW / 2, y, face, scale, 1);
+}
+
+void Run(float dt_sec, bool entered) {
     if (!EnsureBuf()) {
         return;
     }
-    if (entered) {
+    LoadCfg();
+    if (entered || s_restart.exchange(false)) {
         s_time = 0;
         s_mark = -1;
-        s_birth = birth;
         std::memset(s_sparks, 0, sizeof(Spark) * kPool);
     }
-    s_birth = birth;
+    const uint32_t ink_rgb = s_ink.load();
+    ApplyInk(ink_rgb);
+    const uint8_t fr = static_cast<uint8_t>((ink_rgb >> 16) & 0xFF);
+    const uint8_t fg = static_cast<uint8_t>((ink_rgb >> 8) & 0xFF);
+    const uint8_t fb = static_cast<uint8_t>(ink_rgb & 0xFF);
+    const uint16_t face_col = Rgb565(fr, fg, fb);
+    const uint16_t glow_col = Rgb565(static_cast<uint8_t>(fr * 3 / 5), static_cast<uint8_t>(fg * 3 / 5),
+                                     static_cast<uint8_t>(fb * 3 / 5));
+    const int steps = Steps();
+    const int from = s_from.load();
+    const int to = s_to.load();
+    const int dir = to >= from ? 1 : -1;
     float step = dt_sec > 0.0f ? dt_sec : 0.05f;
     if (step > 0.1f) {
         step = 0.1f;
     }
     s_time += step;
-    const float cycle = std::fmod(s_time, kPeriod);
-    const bool finale = cycle >= kTicks * kTick;
-    const int tick = finale ? kTicks : static_cast<int>(cycle / kTick);
-    const float local = finale ? cycle - kTicks * kTick : cycle - tick * kTick;
+    const float period = static_cast<float>(steps) * kTick + kFinale;
+    const float cycle = std::fmod(s_time, period);
+    const bool finale = cycle >= static_cast<float>(steps) * kTick;
+    const int tick = finale ? steps : static_cast<int>(cycle / kTick);
+    const float local = finale ? cycle - static_cast<float>(steps) * kTick : cycle - tick * kTick;
     const int phase = finale ? 100 + static_cast<int>(local / 0.32f) : tick;
     if (phase != s_mark) {
         s_mark = phase;
@@ -247,19 +439,26 @@ void Run(float dt_sec, bool entered, bool birth) {
     DrawSparks();
     if (!finale) {
         char text[16];
-        std::snprintf(text, sizeof(text), "%d", 10 - tick);
-        const uint16_t glow = s_birth ? Rgb565(255, 96, 150) : Rgb565(255, 176, 48);
-        const uint16_t ink = s_birth ? Rgb565(255, 236, 244) : Rgb565(255, 246, 220);
-        DrawPop(text, 2, kNumY, glow, ink, local, 500, 150, 2);
+        int value = from + dir * tick;
+        if (value < 0) {
+            value = 0;
+        }
+        std::snprintf(text, sizeof(text), "%d", value);
+        DrawPop(text, 2, kNumY, glow_col, face_col, local, 500, 150, 2);
     } else {
-        const uint16_t glow = s_birth ? Rgb565(255, 110, 164) : Rgb565(255, 186, 64);
-        const uint16_t ink = s_birth ? Rgb565(255, 228, 238) : Rgb565(255, 244, 210);
+        char top[kWordsMax + 1];
+        char bot[kWordsMax + 1];
+        bool two = false;
+        SplitLines(s_words[s_words_i.load()], top, bot, &two);
         const int scale = PopScale(local, 256, 24);
-        const int y = kNumY + static_cast<int>(Hop(local));
-        const char* words = s_birth ? "生日快乐" : "新年快乐";
-        const uint16_t face = local < 0.08f ? Rgb565(255, 255, 255) : ink;
-        font_draw_pop(words, 3, kScreenW / 2, y, glow, scale, 2);
-        font_draw_pop(words, 3, kScreenW / 2, y, face, scale, 1);
+        const int hop = static_cast<int>(Hop(local));
+        const uint16_t face = local < 0.08f ? Rgb565(255, 255, 255) : face_col;
+        if (!two) {
+            DrawLine(top, kNumY + hop, glow_col, face, scale);
+        } else {
+            DrawLine(top, kNumY - 22 + hop, glow_col, face, scale);
+            DrawLine(bot, kNumY + 22 + hop, glow_col, face, scale);
+        }
     }
     display_flush_full();
 }
@@ -271,6 +470,40 @@ void count_release() {
     s_sparks = nullptr;
 }
 
-void count_year_frame(float dt_sec, bool entered) { Run(dt_sec, entered, false); }
+void count_year_frame(float dt_sec, bool entered) { Run(dt_sec, entered); }
 
-void count_birth_frame(float dt_sec, bool entered) { Run(dt_sec, entered, true); }
+void count_birth_frame(float dt_sec, bool entered) { Run(dt_sec, entered); }
+
+void count_status(CountShown* out) {
+    if (out == nullptr) {
+        return;
+    }
+    LoadCfg();
+    const uint32_t ink = s_ink.load();
+    std::snprintf(out->words, sizeof(out->words), "%s", s_words[s_words_i.load()]);
+    out->r = static_cast<uint8_t>((ink >> 16) & 0xFF);
+    out->g = static_cast<uint8_t>((ink >> 8) & 0xFF);
+    out->b = static_cast<uint8_t>(ink & 0xFF);
+    out->from_n = s_from.load();
+    out->to_n = s_to.load();
+}
+
+bool count_apply(const char* words, uint8_t r, uint8_t g, uint8_t b, uint8_t from_n, uint8_t to_n) {
+    char clean[kWordsMax + 1];
+    CleanWords(clean, words);
+    if (from_n > 60) {
+        from_n = 60;
+    }
+    if (to_n > 60) {
+        to_n = 60;
+    }
+    const uint32_t ink = (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
+    PublishWords(clean);
+    s_ink.store(ink);
+    s_from.store(from_n);
+    s_to.store(to_n);
+    s_ready.store(true);
+    s_restart.store(true);
+    SaveCfg(clean, ink, from_n, to_n);
+    return true;
+}
