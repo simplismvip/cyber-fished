@@ -18,7 +18,7 @@
 #include "firefly_scene.hpp"
 #include "moon_scene.hpp"
 #include "petal_scene.hpp"
-#include "rose_scene.hpp"
+#include "dandelion_scene.hpp"
 #include "firework_scene.hpp"
 #include "solar_scene.hpp"
 #include "tree_scene.hpp"
@@ -78,7 +78,7 @@ const char* SceneName(uint8_t scene) {
         case 8:
             return "moon";
         case 9:
-            return "rose";
+            return "dandelion";
         case 10:
             return "petal";
         case 11:
@@ -348,7 +348,7 @@ extern "C" void app_main(void) {
         } else if (scene == 8) {
             moon_frame(dt);
         } else if (scene == 9) {
-            rose_frame(dt);
+            dandelion_frame(dt);
         } else if (scene == 10) {
             petal_frame(dt);
         } else if (scene == 11) {

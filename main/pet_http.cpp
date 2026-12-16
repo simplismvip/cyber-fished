@@ -46,7 +46,7 @@ const char* SceneLabel(uint8_t scene) {
         case 8:
             return "月相";
         case 9:
-            return "旋花";
+            return "蒲公英";
         case 10:
             return "落花";
         case 11:

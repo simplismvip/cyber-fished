@@ -21,7 +21,7 @@ idf_component_register(
         "firework_scene.cpp"
         "firefly_scene.cpp"
         "moon_scene.cpp"
-        "rose_scene.cpp"
+        "dandelion_scene.cpp"
         "petal_scene.cpp"
         "clock_scene.cpp"
         "count_scene.cpp"
