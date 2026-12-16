@@ -34,6 +34,7 @@ idf_component_register(
         "plasma_scene.cpp"
         "flower_scene.cpp"
         "mochi_scene.cpp"
+        "pendulum_scene.cpp"
     INCLUDE_DIRS "."
     EMBED_FILES
         "generated/bg.rgb565"

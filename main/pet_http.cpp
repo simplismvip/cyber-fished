@@ -5,6 +5,7 @@
 #include "flame_scene.hpp"
 #include "flower_scene.hpp"
 #include "mochi_scene.hpp"
+#include "pendulum_scene.hpp"
 #include "photo_scene.hpp"
 #include "tank.hpp"
 #include "wifi_provision.hpp"
@@ -73,6 +74,8 @@ const char* SceneLabel(uint8_t scene) {
             return "花朵";
         case 23:
             return "团子";
+        case 24:
+            return "摆";
         default:
             return "画面";
     }
@@ -142,26 +145,26 @@ constexpr char kPage[] =
     "#count label{display:block;margin-top:14px;color:#b7aa96;font-size:14px}"
     "#count input[type=text],#count input[type=number]{display:block;width:100%;box-sizing:border-box;margin-top:6px;"
     "padding:12px;border:0;border-radius:12px;background:#2a241e;color:#f3e6cf;font-size:18px}"
-    "#count input[type=color],#hue input[type=color],#bloom input[type=color]{width:72px;height:40px;margin-top:8px;border:0;padding:0;background:transparent}"
+    "#count input[type=color],#hue input[type=color],#bloom input[type=color],#swing input[type=color]{width:72px;height:40px;margin-top:8px;border:0;padding:0;background:transparent}"
     "#count .pair{display:flex;gap:12px}"
     "#count .pair label{flex:1}"
     ".swatches{display:flex;gap:8px;margin-top:10px}"
     ".swatches button{width:36px;height:36px;margin:0;padding:0;border-radius:50%;border:2px solid #3a3228}"
-    "#count>button.save,#hue>button.save,#bloom button.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;"
+    "#count>button.save,#hue>button.save,#bloom button.save,#swing button.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;"
     "border-radius:14px;background:#f3e6cf;color:#2a2118}"
     ".poster{margin-top:16px;height:148px;border-radius:14px;background:#000;display:flex;flex-direction:column;"
     "align-items:center;justify-content:center;gap:2px}"
     ".poster b{font-family:Arial Rounded MT Bold,Arial,sans-serif;font-size:28px;line-height:1.05}"
     ".blob{margin-top:16px;height:168px;border-radius:14px;background:#1a100c}"
-    "#bloom h2{margin:22px 0 0;font-size:15px;font-weight:600;color:#f3e6cf}"
-    "#bloom label{display:block;margin-top:12px;color:#b7aa96;font-size:14px}"
+    "#bloom h2,#swing h2{margin:22px 0 0;font-size:15px;font-weight:600;color:#f3e6cf}"
+    "#bloom label,#swing label{display:block;margin-top:12px;color:#b7aa96;font-size:14px}"
     "#bloom_auto{display:block;width:100%;margin-top:4px;padding:16px;font-size:18px;border:0;border-radius:14px;"
     "background:#2a241e;color:#f3e6cf}"
     "#bloom_auto.on{background:#f3e6cf;color:#2a2118}"
-    "#bloom .choices{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}"
-    "#bloom .choices button{flex:1;min-width:64px;margin:0;padding:12px 8px;border:0;border-radius:12px;"
+    "#bloom .choices,#swing .choices{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}"
+    "#bloom .choices button,#swing .choices button{flex:1;min-width:64px;margin:0;padding:12px 8px;border:0;border-radius:12px;"
     "background:#2a241e;color:#f3e6cf;font-size:16px}"
-    "#bloom .choices button.on{background:#f3e6cf;color:#2a2118}"
+    "#bloom .choices button.on,#swing .choices button.on{background:#f3e6cf;color:#2a2118}"
     "#bloom .block.off{opacity:.38}"
     "#bloom .block.off .choices button{pointer-events:none}"
     "</style></head><body><main>"
@@ -255,11 +258,27 @@ constexpr char kPage[] =
     "</div>"
     "<button type=button class=save id=bloom_save>用这个颜色</button></div>"
     "<small>自动打开时，季节和天气不能改。花瓣颜色随时能换，叶子仍跟着季节。</small></section>"
+    "<section id=swing hidden><h1>摆</h1>"
+    "<p class=line id=swing_line>改节数或力度会从头甩一次。</p>"
+    "<h2>节数</h2><div class=choices id=swing_n></div>"
+    "<h2>力度</h2><div class=choices id=swing_f></div>"
+    "<h2>轨迹</h2>"
+    "<label>颜色<input id=swing_ink type=color value='#8CBEFF'></label>"
+    "<div class=swatches>"
+    "<button type=button class=trail data-c='#8CBEFF' style='background:#8CBEFF'></button>"
+    "<button type=button class=trail data-c='#FFC14A' style='background:#FFC14A'></button>"
+    "<button type=button class=trail data-c='#FF7EB0' style='background:#FF7EB0'></button>"
+    "<button type=button class=trail data-c='#7DDE9A' style='background:#7DDE9A'></button>"
+    "<button type=button class=trail data-c='#C9A6FF' style='background:#C9A6FF'></button>"
+    "<button type=button class=trail data-c='#F4F0E6' style='background:#F4F0E6'></button>"
+    "</div>"
+    "<button type=button class=save id=swing_save>用这个颜色</button>"
+    "<small>适中就是现在这版。轨迹颜色马上换，杆和球不变。</small></section>"
     "<section id=other hidden><h1 id=other_name>画面</h1>"
     "<p class=line>这个画面看着就好。要改的时候，短按换到鱼缸、庆祝、照片、篝火、律动或团子。</p></section>"
     "</main><script>"
     "var seen=-1;"
-    "function show(id){['tank','count','photo','hue','mochi','bloom','other'].forEach(function(n){"
+    "function show(id){['tank','count','photo','hue','mochi','bloom','swing','other'].forEach(function(n){"
     "document.getElementById(n).hidden=n!==id})}"
     "function paint(j){"
     "document.body.className=j.scene===15?'photo':'';"
@@ -270,6 +289,7 @@ constexpr char kPage[] =
     "else if(j.scene===13||j.scene===14){show('count')}"
     "else if(j.scene===15){show('photo')}"
     "else if(j.scene===22){show('bloom')}"
+    "else if(j.scene===24){show('swing')}"
     "else if(j.scene===23){show('mochi');"
     "document.getElementById('line').textContent=j.line;"
     "document.getElementById('who').textContent=j.asleep?'在睡觉':(j.company?'你在身边':'自己待着');"
@@ -284,7 +304,9 @@ constexpr char kPage[] =
     "if(enter&&(j.scene===13||j.scene===14))cheerFill(j);"
     "if(enter&&(j.scene===3||j.scene===4))lookFill(j);"
     "if(enter&&j.scene===22)document.getElementById('bloom_ink').value='#'+(j.petal||'D62A30');"
-    "if(j.scene===22)bloomFill(j)})}"
+    "if(j.scene===22)bloomFill(j);"
+    "if(enter&&j.scene===24)document.getElementById('swing_ink').value='#'+(j.trail||'8CBEFF');"
+    "if(j.scene===24)swingFill(j)})}"
     "function fail(){var w=document.getElementById('who');if(w)w.textContent='没连上'}"
     "function act(n){fetch('/'+n,{method:'POST'}).then(function(){setTimeout(pull,350)}).catch(fail)}"
     "setInterval(function(){if(seen===23)fetch('/here');pull().catch(fail)},2500);"
@@ -445,6 +467,28 @@ constexpr char kPage[] =
     "document.getElementById('bloom_save').addEventListener('click',function(){"
     "var color=document.getElementById('bloom_ink').value.replace('#','').toUpperCase();"
     "bloomSend({color:color},'正在换颜色…')});"
+    "function swingSend(body,line){"
+    "document.getElementById('swing_line').textContent=line||'正在换上…';"
+    "fetch('/pendulum',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})"
+    ".then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||'没换上');"
+    "document.getElementById('swing_line').textContent='换好了，看屏幕。';pull()})})"
+    ".catch(function(e){document.getElementById('swing_line').textContent=e.message||'没换上'})}"
+    "function swingFill(j){"
+    "var links=j.links|0;if(links<2||links>4)links=4;"
+    "var force=j.force|0;if(force<0||force>2)force=1;"
+    "var nBox=document.getElementById('swing_n');"
+    "var fBox=document.getElementById('swing_f');"
+    "nBox.innerHTML='';fBox.innerHTML='';"
+    "function add(box,text,on,fn){var b=document.createElement('button');b.type='button';b.textContent=text;"
+    "if(on)b.className='on';b.addEventListener('click',fn);box.appendChild(b)}"
+    "['两节','三节','四节'].forEach(function(name,i){add(nBox,name,links===i+2,function(){swingSend({links:i+2})})});"
+    "['轻','适中','用力'].forEach(function(name,i){add(fBox,name,force===i,function(){swingSend({force:i})})});"
+    "document.getElementById('swing_line').textContent='改节数或力度会从头甩一次。'}"
+    "document.querySelectorAll('.trail').forEach(function(b){b.addEventListener('click',function(){"
+    "document.getElementById('swing_ink').value=b.dataset.c})});"
+    "document.getElementById('swing_save').addEventListener('click',function(){"
+    "var color=document.getElementById('swing_ink').value.replace('#','').toUpperCase();"
+    "swingSend({color:color},'正在换颜色…')});"
     "cheerPaint();"
     "pull().catch(fail);"
     "</script></body></html>";
@@ -491,15 +535,24 @@ esp_err_t StatusGet(httpd_req_t* req) {
     flower_ink(&pr, &pg, &pb);
     char petal[8];
     std::snprintf(petal, sizeof(petal), "%02X%02X%02X", pr, pg, pb);
-    char body[768];
+    int links = 4;
+    int swing = 1;
+    uint8_t tr = 0;
+    uint8_t tg = 0;
+    uint8_t tb = 0;
+    pendulum_status(&links, &swing, &tr, &tg, &tb);
+    char trail[8];
+    std::snprintf(trail, sizeof(trail), "%02X%02X%02X", tr, tg, tb);
+    char body[896];
     std::snprintf(body, sizeof(body),
                   "{\"scene\":%u,\"name\":\"%s\",\"food\":%d,\"line\":\"%s\","
                   "\"energy\":%u,\"bond\":%u,\"social\":%u,\"company\":%u,\"asleep\":%u,"
                   "\"words\":\"%s\",\"color\":\"%s\",\"from\":%u,\"to\":%u,"
-                  "\"flame\":\"%s\",\"ring\":\"%s\",\"mode\":%d,\"season\":%d,\"sky\":%d,\"petal\":\"%s\"}",
+                  "\"flame\":\"%s\",\"ring\":\"%s\",\"mode\":%d,\"season\":%d,\"sky\":%d,\"petal\":\"%s\","
+                  "\"links\":%d,\"force\":%d,\"trail\":\"%s\"}",
                   scene, SceneLabel(scene), tank_food_count(), status.line, status.energy, status.bond,
                   status.social, status.company, status.asleep, cheer.words, color, cheer.from_n,
-                  cheer.to_n, flame, ring, grow, bloom_season, bloom_sky, petal);
+                  cheer.to_n, flame, ring, grow, bloom_season, bloom_sky, petal, links, swing, trail);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, body);
@@ -544,6 +597,52 @@ esp_err_t FlowerPost(httpd_req_t* req) {
     }
     if (std::strstr(buf, "\"mode\"") != nullptr) {
         flower_apply(GrabNum(buf, "mode", 0), GrabNum(buf, "season", 0), GrabNum(buf, "sky", 0));
+        used = true;
+    }
+    if (!used) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    return SendOk(req);
+}
+
+esp_err_t PendulumPost(httpd_req_t* req) {
+    if (req->content_len == 0 || req->content_len > 96) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    char buf[97] = {};
+    int got = 0;
+    const int need = static_cast<int>(req->content_len);
+    while (got < need) {
+        const int r = httpd_req_recv(req, buf + got, need - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        got += r;
+    }
+    buf[got] = 0;
+    bool used = false;
+    char color[8] = {};
+    if (GrabQuoted(buf, "color", color, sizeof(color))) {
+        uint8_t r = 0;
+        uint8_t g = 0;
+        uint8_t b = 0;
+        if (!ParseColor(color, &r, &g, &b)) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "颜色不对");
+        }
+        pendulum_trail_apply(r, g, b);
+        used = true;
+    }
+    const bool has_links = std::strstr(buf, "\"links\"") != nullptr;
+    const bool has_force = std::strstr(buf, "\"force\"") != nullptr;
+    if (has_links || has_force) {
+        pendulum_set(has_links ? GrabNum(buf, "links", 4) : -1, has_force ? GrabNum(buf, "force", 1) : -1);
         used = true;
     }
     if (!used) {
@@ -830,6 +929,8 @@ bool StartServer() {
         .uri = "/bars", .method = HTTP_POST, .handler = BarsPost, .user_ctx = nullptr};
     const httpd_uri_t flower = {
         .uri = "/flower", .method = HTTP_POST, .handler = FlowerPost, .user_ctx = nullptr};
+    const httpd_uri_t pendulum = {
+        .uri = "/pendulum", .method = HTTP_POST, .handler = PendulumPost, .user_ctx = nullptr};
     httpd_register_uri_handler(s_server, &root);
     httpd_register_uri_handler(s_server, &here);
     httpd_register_uri_handler(s_server, &status);
@@ -843,6 +944,7 @@ bool StartServer() {
     httpd_register_uri_handler(s_server, &flame);
     httpd_register_uri_handler(s_server, &bars);
     httpd_register_uri_handler(s_server, &flower);
+    httpd_register_uri_handler(s_server, &pendulum);
 
     char ip[16] = {};
     if (wifi_ip(ip, sizeof(ip))) {
