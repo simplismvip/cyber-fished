@@ -24,9 +24,8 @@
 /* ------------------------------------------------------------ 几何常量 */
 #define SCR      CF_W
 #define FW       160                 /* 火场宽 */
-#define FH       164                 /* 火场高 */
-#define FSX      40                  /* 火场左上角屏幕坐标 */
-#define FSY      76
+#define FH       164                 /* 火场高，绘制时拉到整屏高 */
+#define FSX      40                  /* 火场在屏幕上的左边 */
 #define LW       124                 /* 木柴窗口 */
 #define LH       38
 #define LX       58
@@ -195,7 +194,10 @@ void cf_step(uint32_t t, const cf_cfg_t *c)
             if (sx < 0) sx += FW; else if (sx >= FW) sx -= FW;
             int v = s_field[rowb + sx];
             const int dx2 = x - cx, ad2 = dx2 < 0 ? -dx2 : dx2;
-            v -= c->cool + ((r >> 2) & 1) + ((ad2 * ad2 * c->lat) >> 9);
+            /* 上半段少收一点侧向冷却，火舌到顶时还占得住宽度 */
+            int lat = (ad2 * ad2 * c->lat) >> 9;
+            if (y < (FH >> 1)) lat >>= 1;
+            v -= c->cool + ((r >> 2) & 1) + lat;
             s_field[row + x] = (uint8_t)(v > 0 ? v : 0);
         }
     }
@@ -237,25 +239,27 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
         return;
     }
 
-    /* 夜空 + 径向暖光（查表，热路径里没有除法） */
+    /* 暖光铺到屏幕上沿。原先 y<196 且几乎没光时改画夜空，那档颜色近乎纯黑，顶部像空的。 */
     for (y = 0; y < SCR; y++) {
-        const int dy = (y - 210) * 2;
+        const int dy = y - 170;
+        const int ramp = y * 6;
+        const int floor_g = 8 + ramp / SCR;
+        const int frac = ramp % SCR;
         for (x = 0; x < SCR; x++) {
             o = y * SCR + x;
             const int dx = x - 120;
-            const int d2 = dx * dx + dy * dy * 2;
+            const int d2 = dx * dx + dy * dy;
             const int di = d2 >> GLO_S;
             int gi = (di > GLO_N - 1) ? 0 : kCfGlow[di];
-            if (y >= 196) gi += 3;
-            const int gd = gi;                       /* 未抖动值决定走夜空还是暖光 */
-            if (c->dither && gd >= 2 &&
-                (cf_rand((uint32_t)x * 5u + (uint32_t)y * 11u) & 3) == 0) gi++;
-            if (gi > 15) gi = 15;
-            if (y < 196 && gd <= 1) {
-                dst[o] = kCfPal[(uint8_t)((y * 16) / 196)];
-            } else {
-                dst[o] = kCfPal[(uint8_t)(16 + gi)];
+            int floor = floor_g;
+            if (floor < 15 &&
+                (int)cf_rand((uint32_t)x * 13u + (uint32_t)y * 29u) * SCR < frac * 256) {
+                floor++;
             }
+            if (gi < floor) gi = floor;
+            if (c->dither && (cf_rand((uint32_t)x * 5u + (uint32_t)y * 11u) & 3) == 0) gi++;
+            if (gi > 15) gi = 15;
+            dst[o] = kCfPal[(uint8_t)(16 + gi)];
         }
     }
 
@@ -271,17 +275,18 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
         }
     }
 
-    /* 火焰 */
-    for (y = 0; y < FH; y++) {
-        const int sy = y + FSY;
-        if (sy >= SCR) continue;
-        const uint8_t *src = &s_field[y * FW];
+    /* 火焰：164 行热场拉到 240 行，火舌顶到屏幕上沿 */
+    for (int sy = 0; sy < SCR; sy++) {
+        const int fy = (sy * FH) / SCR;
+        const uint8_t *src = &s_field[fy * FW];
         uint16_t *row = &dst[sy * SCR + FSX];
         for (x = 0; x < FW; x++) {
             const int h = src[x];
             if (h < TH) continue;
             int idx = 56 + (((h - TH) * 199) / (255 - TH));
             if (idx > 255) idx = 255;
+            /* 色带开头几档是黑的，盖上去会在暖底上挖出黑洞 */
+            if (idx < 64) continue;
             row[x] = kCfPal[(uint8_t)idx];
         }
     }
@@ -296,7 +301,7 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
                 if (!m) continue;
                 const int lx = x + LX;
                 if (m == 255) { dst[ly * SCR + lx] = kCfPal[32]; continue; }
-                const int fx = lx - FSX, fy = ly - FSY;
+                const int fx = lx - FSX, fy = (ly * FH) / SCR;
                 int hot = 0;
                 if (fx >= 0 && fx < FW && fy >= 0 && fy < FH) hot = s_field[fy * FW + fx];
                 const int top = (y == 0) || ((kCfMask[(y - 1) * LW + x] >> 6) != (m >> 6));
