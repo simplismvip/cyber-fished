@@ -1,295 +1,360 @@
 #include "tree_scene.hpp"
 
 #include "display.hpp"
+#include "fx.hpp"
+
+#include <esp_log.h>
+#include <esp_timer.h>
+
+#include <cmath>
+#include <cstring>
 
 namespace {
 
-constexpr int kTw = 64;
-constexpr int kTh = 64;
-constexpr int kTop = 6;
-constexpr int kBot = 60;
-constexpr int kBulbs = 36;
-constexpr int kFlakes = 24;
-constexpr int kScale = 3;
-constexpr int kOx = (kScreenW - kTw * kScale) / 2;
-constexpr int kOy = (kScreenH - kTh * kScale) / 2 + 8;
-constexpr uint8_t kBrightness = 220;
+constexpr const char* kTag = "tree";
+constexpr float kTau = 6.283185307179586f;
+// 预览 96 帧、每帧 70ms，转一整圈。
+constexpr float kTurn = 6.72f;
+constexpr float kScale = 208.0f / 279.0f;
+constexpr int kMaxLamps = 1600;
+constexpr int kBands = 14;
+constexpr int kBandPts = 31;
+constexpr uint16_t kWhite = Rgb565(255, 255, 255);
 
-constexpr int16_t kSinQ15[256] = {
-    0,     804,   1608,  2410,  3212,  4011,  4808,  5602,  6393,  7179,  7962,  8739,  9512,  10278, 11039, 11793,
-    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530, 18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
-    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790, 27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
-    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971, 32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
-    32767, 32757, 32728, 32678, 32609, 32521, 32412, 32285, 32137, 31971, 31785, 31580, 31356, 31113, 30852, 30571,
-    30273, 29956, 29621, 29268, 28898, 28510, 28105, 27683, 27245, 26790, 26319, 25832, 25329, 24811, 24279, 23731,
-    23170, 22594, 22005, 21403, 20787, 20159, 19519, 18868, 18204, 17530, 16846, 16151, 15446, 14732, 14010, 13279,
-    12539, 11793, 11039, 10278, 9512,  8739,  7962,  7179,  6393,  5602,  4808,  4011,  3212,  2410,  1608,  804,
-    0,     -804,  -1608, -2410, -3212, -4011, -4808, -5602, -6393, -7179, -7962, -8739, -9512, -10278, -11039, -11793,
-    -12539, -13279, -14010, -14732, -15446, -16151, -16846, -17530, -18204, -18868, -19519, -20159, -20787, -21403, -22005, -22594,
-    -23170, -23731, -24279, -24811, -25329, -25832, -26319, -26790, -27245, -27683, -28105, -28510, -28898, -29268, -29621, -29956,
-    -30273, -30571, -30852, -31113, -31356, -31580, -31785, -31971, -32137, -32285, -32412, -32521, -32609, -32678, -32728, -32757,
-    -32767, -32757, -32728, -32678, -32609, -32521, -32412, -32285, -32137, -31971, -31785, -31580, -31356, -31113, -30852, -30571,
-    -30273, -29956, -29621, -29268, -28898, -28510, -28105, -27683, -27245, -26790, -26319, -25832, -25329, -24811, -24279, -23731,
-    -23170, -22594, -22005, -21403, -20787, -20159, -19519, -18868, -18204, -17530, -16846, -16151, -15446, -14732, -14010, -13279,
-    -12539, -11793, -11039, -10278, -9512, -8739, -7962, -7179, -6393, -5602, -4808, -4011, -3212, -2410, -1608, -804,
+constexpr uint8_t kPalette[][3] = {
+    {72, 229, 255}, {85, 255, 173}, {182, 255, 82}, {255, 230, 107},
+    {255, 111, 207}, {255, 255, 255}, {105, 165, 255},
+};
+constexpr uint8_t kDust[][3] = {
+    {57, 223, 255}, {113, 255, 191}, {213, 255, 120},
+    {255, 241, 166}, {125, 170, 255}, {255, 255, 255},
+};
+constexpr uint8_t kSpark[][3] = {
+    {255, 236, 170}, {255, 250, 236}, {255, 120, 168}, {120, 220, 255}, {255, 170, 70},
+};
+constexpr int kFlakes[][4] = {
+    {28, 18, 5, 40},  {196, 22, 6, 110}, {168, 70, 4, 220}, {40, 104, 5, 80},
+    {210, 128, 7, 170}, {24, 156, 4, 280}, {188, 168, 5, 20}, {70, 40, 4, 140},
+    {150, 16, 6, 240}, {108, 186, 4, 60},
 };
 
-struct Bulb {
-    uint8_t x;
-    uint8_t y;
-    uint8_t ph;
-    uint8_t col[3];
+struct Lamp {
+    float angle;
+    float span;
+    float y;
+    float phase;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t turns;
+    uint8_t raw;
 };
 
-struct Flake {
-    int16_t x;
-    int16_t y;
-    uint16_t phase;
-    uint16_t drift;
-    int8_t vx;
-    int8_t vy;
+struct Node {
+    float angle;
+    float span;
+    float y;
 };
 
-int16_t SinQ15(uint16_t angle) { return kSinQ15[static_cast<uint8_t>(angle >> 8)]; }
+struct Rng {
+    uint32_t s;
 
-uint32_t s_rng = 0x1234567;
-Bulb s_bulbs[kBulbs];
-Flake s_flakes[kFlakes];
-uint16_t s_tick = 0;
+    float Next() {
+        s = s * 1664525u + 1013904223u;
+        return static_cast<float>(s) / 4294967296.0f;
+    }
+
+    float Range(float a, float b) { return a + Next() * (b - a); }
+
+    int Pick(int n) { return static_cast<int>(Next() * static_cast<float>(n)) % n; }
+};
+
+Lamp s_lamps[kMaxLamps];
+int s_count = 0;
+Node s_band[kBands][kBandPts];
+float s_time = 0;
 bool s_ready = false;
+bool s_slow = false;
 
-uint8_t TintOf(int i) {
-    uint32_t x = static_cast<uint32_t>(i) * 0x45D9F3Bu;
-    x ^= x >> 16;
-    return static_cast<uint8_t>(x);
+float PlaceY(float y) { return 16.0f + (y - 166.0f) * kScale; }
+
+float Clamp(float v, float lo, float hi) {
+    if (v < lo) {
+        return lo;
+    }
+    if (v > hi) {
+        return hi;
+    }
+    return v;
 }
 
-uint8_t Rnd8() {
-    s_rng ^= s_rng << 13;
-    s_rng ^= s_rng >> 17;
-    s_rng ^= s_rng << 5;
-    return static_cast<uint8_t>(s_rng >> 16);
+Node Around(float x, float y, float radius) {
+    const float span = radius * kScale < 1.0f ? 1.0f : radius * kScale;
+    const float dx = (x - 240.0f) * kScale;
+    Node node;
+    node.angle = asinf(Clamp(dx / span, -1.0f, 1.0f));
+    node.span = span;
+    node.y = PlaceY(y);
+    return node;
 }
 
-int BoughHalf(int y) {
-    if (y < kTop || y > kBot) {
-        return 0;
-    }
-    const int t = y - kTop;
-    const int span = kBot - kTop;
-    constexpr int kLayers = 5;
-    int layer = t * kLayers / span;
-    if (layer > kLayers - 1) {
-        layer = kLayers - 1;
-    }
-    const int start = layer * span / kLayers;
-    const int end = (layer + 1) * span / kLayers;
-    const int pos = t - start;
-    int lh = end - start;
-    if (lh < 1) {
-        lh = 1;
-    }
-    const int w0 = 1 + layer * 3;
-    const int w1 = 5 + layer * 5;
-    int hw = w0 + (w1 - w0) * pos / lh;
-    if (layer > 0 && pos < 2) {
-        hw = w0 - 1;
-        if (hw < 1) {
-            hw = 1;
+uint16_t Ink(uint8_t r, uint8_t g, uint8_t b, float bright) {
+    auto scale = [bright](uint8_t c) {
+        int v = static_cast<int>(c * bright);
+        if (v > 255) {
+            v = 255;
         }
-    }
-    hw += static_cast<int>(TintOf(y * 13 + 5) % 3) - 1;
-    if (hw < 1) {
-        hw = 1;
-    }
-    return hw;
-}
-
-void PlotCell(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
-    if (static_cast<unsigned>(x) >= kTw || static_cast<unsigned>(y) >= kTh) {
-        return;
-    }
-    const uint16_t color = Rgb565(r, g, b);
-    const int x0 = kOx + x * kScale;
-    const int y0 = kOy + y * kScale;
-    uint16_t* fb = display_fb();
-    for (int dy = 0; dy < kScale; ++dy) {
-        uint16_t* row = fb + (y0 + dy) * kScreenW + x0;
-        for (int dx = 0; dx < kScale; ++dx) {
-            row[dx] = color;
+        if (v < 0) {
+            v = 0;
         }
-    }
-}
-
-void PlaceFlake(Flake& flake, bool from_top);
-
-void InitTree() {
-    s_rng = 0x1234567;
-    constexpr uint8_t kCol[4][3] = {
-        {255, 214, 150},
-        {255, 96, 72},
-        {255, 186, 90},
-        {130, 220, 255},
+        return static_cast<uint8_t>(v);
     };
-    for (int i = 0; i < kBulbs; ++i) {
-        const int y = kTop + 2 + (i * (kBot - kTop - 4)) / (kBulbs - 1);
-        const int hw = BoughHalf(y) - 1;
-        const int ang = (i * 65536 / 9) & 65535;
-        const int dx = (static_cast<int32_t>(SinQ15(static_cast<uint16_t>(ang))) * hw) >> 15;
-        int x = kTw / 2 + dx;
-        if (x < 0) {
-            x = 0;
-        }
-        if (x >= kTw) {
-            x = kTw - 1;
-        }
-        s_bulbs[i].x = static_cast<uint8_t>(x);
-        s_bulbs[i].y = static_cast<uint8_t>(y);
-        s_bulbs[i].ph = static_cast<uint8_t>(i * 24);
-        for (int c = 0; c < 3; ++c) {
-            s_bulbs[i].col[c] = kCol[i & 3][c];
-        }
+    return Rgb565(scale(r), scale(g), scale(b));
+}
+
+void PlotF(float x, float y, uint16_t color) {
+    Plot(static_cast<int>(lroundf(x)), static_cast<int>(lroundf(y)), color);
+}
+
+void LineF(float x0, float y0, float x1, float y1, uint16_t color) {
+    const float adx = fabsf(x1 - x0);
+    const float ady = fabsf(y1 - y0);
+    int steps = static_cast<int>(adx > ady ? adx : ady);
+    if (steps < 1) {
+        steps = 1;
     }
-    for (Flake& flake : s_flakes) {
-        PlaceFlake(flake, false);
+    for (int s = 0; s <= steps; ++s) {
+        const float u = static_cast<float>(s) / static_cast<float>(steps);
+        PlotF(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, color);
     }
 }
 
-void PlotBlend(int x, int y, int alpha) {
-    if (static_cast<unsigned>(x) >= kScreenW || static_cast<unsigned>(y) >= kScreenH || alpha <= 0) {
+void AddLamp(const Node& node, float phase, uint8_t r, uint8_t g, uint8_t b, int turns, float raw) {
+    if (s_count >= kMaxLamps) {
         return;
     }
-    if (alpha > 255) {
-        alpha = 255;
+    int q = static_cast<int>(raw * 100.0f);
+    if (q < 0) {
+        q = 0;
     }
-    uint16_t* pixel = display_fb() + y * kScreenW + x;
-    const uint16_t dst = *pixel;
-    const int dr5 = (dst >> 11) & 31;
-    const int dg6 = (dst >> 5) & 63;
-    const int db5 = dst & 31;
-    const int dr = (dr5 << 3) | (dr5 >> 2);
-    const int dg = (dg6 << 2) | (dg6 >> 4);
-    const int db = (db5 << 3) | (db5 >> 2);
-    constexpr int kSr = 255;
-    constexpr int kSg = 255;
-    constexpr int kSb = 255;
-    const int r = (kSr * alpha + dr * (255 - alpha)) >> 8;
-    const int g = (kSg * alpha + dg * (255 - alpha)) >> 8;
-    const int b = (kSb * alpha + db * (255 - alpha)) >> 8;
-    *pixel = Rgb565(static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b));
+    if (q > 255) {
+        q = 255;
+    }
+    s_lamps[s_count++] = {node.angle, node.span, node.y, phase, r, g, b, static_cast<uint8_t>(turns),
+                          static_cast<uint8_t>(q)};
 }
 
-void PlotFlake(int x, int y, int alpha) {
-    PlotBlend(x, y, alpha);
-    const int halo = alpha / 4;
-    PlotBlend(x - 1, y, halo);
-    PlotBlend(x + 1, y, halo);
-    PlotBlend(x, y - 1, halo);
-    PlotBlend(x, y + 1, halo);
+void AddPair(const Node& node, float phase, float back, uint8_t r, uint8_t g, uint8_t b, int turns, float raw) {
+    AddLamp(node, phase, r, g, b, turns, raw);
+    Node rear = node;
+    rear.angle = kTau * 0.5f - node.angle;
+    AddLamp(rear, phase + back, r, g, b, turns, raw);
 }
 
-int SnowAlpha(int y) {
-    if (y < 16) {
-        return y * 255 / 16;
+void Build() {
+    s_count = 0;
+    Rng rng{20261217u};
+    constexpr float kTop = 183.0f;
+    constexpr float kBase = 445.0f;
+    constexpr float kHeight = kBase - kTop;
+    for (int layer = 0; layer < 8; ++layer) {
+        const float y0 = kTop + layer * 31.0f;
+        const float y1 = y0 + 48.0f < kBase - 5.0f ? y0 + 48.0f : kBase - 5.0f;
+        const int count = 42 + layer * 5;
+        for (int i = 0; i < count; ++i) {
+            const float u = static_cast<float>(i) / static_cast<float>(count - 1);
+            const float y = y0 + (y1 - y0) * u;
+            const float progress = (y - kTop) / kHeight;
+            const float radius = 8.0f + progress * 119.0f;
+            const float wave = sinf(u * 3.14159265f * 2.1f + layer * 0.82f);
+            const float x = 240.0f + wave * radius * 0.88f + rng.Range(-2.8f, 2.8f);
+            const float speed = rng.Range(0.8f, 2.5f);
+            const float raw = rng.Range(0.75f, 2.25f);
+            const float phase = rng.Range(0.0f, kTau);
+            const uint8_t* color = kPalette[rng.Pick(7)];
+            AddPair(Around(x, y, radius * 0.88f), phase, 1.7f, color[0], color[1], color[2], speed > 1.6f ? 2 : 1, raw);
+        }
     }
-    if (y < 150) {
-        return 255;
+    for (int i = 0; i < 260; ++i) {
+        const float y = kTop + rng.Range(8.0f, kHeight - 7.0f);
+        const float progress = (y - kTop) / kHeight;
+        const float radius = 7.0f + progress * 112.0f;
+        const float x = 240.0f + rng.Range(-radius, radius);
+        if (fabsf(x - 240.0f) > radius) {
+            continue;
+        }
+        const float speed = rng.Range(0.5f, 2.0f);
+        const float raw = rng.Range(0.55f, 1.65f);
+        const float phase = rng.Range(0.0f, kTau);
+        const uint8_t* color = kDust[rng.Pick(6)];
+        AddPair(Around(x, y, radius), phase, 2.2f, color[0], color[1], color[2], speed > 1.3f ? 2 : 1, raw);
     }
-    if (y >= 228) {
-        return 0;
+    for (int layer = 0; layer < 7; ++layer) {
+        const float y0 = 211.0f + layer * 31.0f;
+        const float radius = 16.0f + layer * 14.0f;
+        for (int k = 0; k < kBandPts; ++k) {
+            const float u = static_cast<float>(k) / 30.0f;
+            const float y = y0 + u * 23.0f;
+            const float x = 240.0f + sinf(u * kTau + layer * 0.8f) * radius;
+            const Node node = Around(x, y, radius);
+            s_band[layer * 2][k] = node;
+            Node rear = node;
+            rear.angle = kTau * 0.5f - node.angle;
+            s_band[layer * 2 + 1][k] = rear;
+        }
     }
-    return (228 - y) * 255 / 78;
 }
 
-void PlaceFlake(Flake& flake, bool newborn) {
-    flake.x = static_cast<int16_t>((6 + (Rnd8() % 228)) << 4);
-    flake.vx = static_cast<int8_t>((Rnd8() % 9) - 4);
-    flake.vy = static_cast<int8_t>(8 + (Rnd8() % 8));
-    flake.phase = static_cast<uint16_t>((Rnd8() << 8) | Rnd8());
-    flake.drift = static_cast<uint16_t>(1400 + (Rnd8() << 3));
-    if (newborn) {
-        flake.y = static_cast<int16_t>((2 + (Rnd8() % 16)) << 4);
-    } else {
-        flake.y = static_cast<int16_t>((12 + (Rnd8() % 160)) << 4);
+void FillBlack() {
+    std::memset(display_fb(), 0, static_cast<size_t>(kScreenW * kScreenH) * sizeof(uint16_t));
+}
+
+void LampAt(float x, float y, uint8_t r, uint8_t g, uint8_t b, int raw, float bright) {
+    const uint16_t color = Ink(r, g, b, bright);
+    PlotF(x, y, color);
+    if (raw < 135) {
+        return;
+    }
+    PlotF(x - 1, y, color);
+    PlotF(x + 1, y, color);
+    PlotF(x, y - 1, color);
+    PlotF(x, y + 1, color);
+    if (raw < 185 || bright < 0.82f) {
+        return;
+    }
+    PlotF(x - 2, y, color);
+    PlotF(x + 2, y, color);
+    PlotF(x, y - 2, color);
+    PlotF(x, y + 2, color);
+}
+
+void Burst(int cx, int cy, float age) {
+    if (age < 0.14f) {
+        const float u = age / 0.14f;
+        const float y = cy + 46.0f * (1.0f - u);
+        PlotF(static_cast<float>(cx), y, Rgb565(255, 244, 210));
+        PlotF(static_cast<float>(cx), y + 2.0f, Rgb565(255, 186, 80));
+        return;
+    }
+    const float life = (age - 0.14f) / 0.86f;
+    if (life >= 0.9f) {
+        return;
+    }
+    const float fade = 0.4f > powf(1.0f - life, 1.1f) ? 0.4f : powf(1.0f - life, 1.1f);
+    const float reach = 5.0f + life * 26.0f;
+    for (int i = 0; i < 22; ++i) {
+        const float ang = i * kTau / 22.0f + life * 0.15f;
+        const float wobble = 0.66f + 0.34f * sinf(i * 1.7f);
+        const float dist = reach * wobble;
+        const float x = cx + cosf(ang) * dist;
+        const float y = cy + sinf(ang) * dist * 0.82f + life * life * 10.0f;
+        const uint8_t* spark = kSpark[i % 5];
+        PlotF(x, y, Ink(spark[0], spark[1], spark[2], fade));
+        const uint16_t trail = Ink(spark[0], spark[1], spark[2], fade * 0.55f);
+        PlotF(cx + cosf(ang) * dist * 0.72f, cy + sinf(ang) * dist * 0.58f, trail);
     }
 }
 
-void DrawTree() {
-    for (int y = 0; y < kTh; ++y) {
-        const int hw = BoughHalf(y);
-        for (int x = 0; x < kTw; ++x) {
-            const bool trunk = y > kBot && y < kTh && (x >= kTw / 2 - 2 && x <= kTw / 2 + 2);
-            const bool leaf = hw > 0 && x >= kTw / 2 - hw && x <= kTw / 2 + hw;
-            if (trunk) {
-                PlotCell(x, y, 0x4E, 0x34, 0x1C);
-            } else if (leaf) {
-                const uint8_t tint = TintOf(y * kTw + x);
-                const int16_t tw = SinQ15(static_cast<uint16_t>(s_tick * 3 + tint * 256));
-                const int depth = x >= kTw / 2 ? x - kTw / 2 : kTw / 2 - x;
-                const int rim = depth * 18 / hw;
-                const int v = 18 + tint / 8 + rim + (tw > 20000 ? 26 : 0);
-                PlotCell(x, y, static_cast<uint8_t>(v * 3 / 10), static_cast<uint8_t>(v + 26), static_cast<uint8_t>(v / 4));
+void Flake(float cx, float cy, int radius, float rot) {
+    const uint16_t color = Rgb565(232, 244, 255);
+    const uint16_t arm = Rgb565(176, 206, 232);
+    const float rad = static_cast<float>(radius);
+    for (int k = 0; k < 6; ++k) {
+        const float ang = rot + k * 3.14159265f / 3.0f;
+        const float c = cosf(ang);
+        const float s = sinf(ang);
+        LineF(cx, cy, cx + c * rad, cy + s * rad, color);
+        const float bx = cx + c * rad * 0.62f;
+        const float by = cy + s * rad * 0.62f;
+        const float branch = rad * 0.28f;
+        LineF(bx, by, bx + cosf(ang + 0.7f) * branch, by + sinf(ang + 0.7f) * branch, arm);
+        LineF(bx, by, bx + cosf(ang - 0.7f) * branch, by + sinf(ang - 0.7f) * branch, arm);
+    }
+    PlotF(cx, cy, color);
+}
+
+void DrawStar(float tick) {
+    const float wave = 0.5f + 0.5f * sinf(tick * kTau * 4.0f);
+    const float level = 0.82f + 0.18f * wave;
+    const uint16_t color = Ink(255, 236, 120, level);
+    const float cx = 120.0f;
+    const float cy = PlaceY(181.0f) - 10.0f;
+    const float arm = 8.0f + 2.0f * wave;
+    const float diag = arm * 0.68f;
+    const float length[] = {arm, arm, diag, diag};
+    const float ang[] = {0.0f, 1.5707963f, 0.78539816f, -0.78539816f};
+    for (int i = 0; i < 4; ++i) {
+        const float dx = cosf(ang[i]) * length[i];
+        const float dy = sinf(ang[i]) * length[i];
+        LineF(cx - dx, cy - dy, cx + dx, cy + dy, color);
+    }
+    PlotF(cx, cy, kWhite);
+}
+
+void Draw(float tick) {
+    const float spin = tick * kTau;
+    Burst(34, 52, fmodf(tick * 2.0f + 0.05f, 1.0f));
+    Burst(206, 64, fmodf(tick * 2.0f + 0.48f, 1.0f));
+    Burst(168, 28, fmodf(tick * 2.0f + 0.72f, 1.0f));
+    const uint16_t band = Rgb565(70, 150, 120);
+    for (int layer = 0; layer < kBands; ++layer) {
+        float prev_x = 0;
+        float prev_y = 0;
+        for (int k = 0; k < kBandPts; ++k) {
+            const Node& node = s_band[layer][k];
+            const float turned = node.angle + spin;
+            const float x = 120.0f + sinf(turned) * node.span;
+            if (k > 0) {
+                LineF(prev_x, prev_y, x, node.y, band);
             }
+            prev_x = x;
+            prev_y = node.y;
         }
     }
-
-    for (const Bulb& bulb : s_bulbs) {
-        const uint8_t phase = static_cast<uint8_t>(((s_tick >> 1) + bulb.ph) & 63);
-        const int level = phase < 10 ? 255 : (phase < 14 ? 170 : 78);
-        const int gain = level * kBrightness / 255;
-        PlotCell(bulb.x, bulb.y, static_cast<uint8_t>(bulb.col[0] * gain / 255), static_cast<uint8_t>(bulb.col[1] * gain / 255),
-                 static_cast<uint8_t>(bulb.col[2] * gain / 255));
-    }
-
-    const int sx = kTw / 2;
-    const int sy = kTop - 3;
-    const int phase = (s_tick >> 1) & 63;
-    const int star = phase < 10 ? 255 : (phase < 14 ? 150 : 42);
-    for (int d = -2; d <= 2; ++d) {
-        PlotCell(sx, sy + d, static_cast<uint8_t>(star), static_cast<uint8_t>(star * 3 / 4), static_cast<uint8_t>(star / 2));
-        PlotCell(sx + d, sy, static_cast<uint8_t>(star), static_cast<uint8_t>(star * 3 / 4), static_cast<uint8_t>(star / 2));
-        if (d != 0) {
-            PlotCell(sx + d, sy + d, static_cast<uint8_t>(star * 3 / 4), static_cast<uint8_t>(star / 2), static_cast<uint8_t>(star / 3));
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < s_count; ++i) {
+            const Lamp& lamp = s_lamps[i];
+            const float turned = lamp.angle + spin;
+            const float depth = cosf(turned);
+            if ((pass == 0 && depth >= 0.0f) || (pass == 1 && depth < 0.0f)) {
+                continue;
+            }
+            const float wave = 0.5f + 0.5f * sinf(tick * kTau * lamp.turns * 2.0f + lamp.phase);
+            const float face = 0.78f + 0.22f * depth;
+            LampAt(120.0f + sinf(turned) * lamp.span, lamp.y, lamp.r, lamp.g, lamp.b, lamp.raw,
+                   (0.12f + 0.88f * wave) * face);
         }
     }
-    PlotCell(sx, sy, static_cast<uint8_t>(star), static_cast<uint8_t>(star * 246 / 255), static_cast<uint8_t>(star * 210 / 255));
-
-    for (Flake& flake : s_flakes) {
-        flake.phase = static_cast<uint16_t>(flake.phase + flake.drift);
-        flake.x = static_cast<int16_t>(flake.x + flake.vx);
-        flake.y = static_cast<int16_t>(flake.y + flake.vy);
-        if (flake.x < 0) {
-            flake.x = 0;
-        }
-        if (flake.x >= (kScreenW << 4)) {
-            flake.x = static_cast<int16_t>((kScreenW - 1) << 4);
-        }
-        const int py = flake.y >> 4;
-        if (py >= 228) {
-            PlaceFlake(flake, true);
-            continue;
-        }
-        const int alpha = SnowAlpha(py);
-        if (alpha < 8) {
-            continue;
-        }
-        const int x = (flake.x + (SinQ15(flake.phase) >> 11)) >> 4;
-        PlotFlake(x, py, alpha);
+    for (int i = 0; i < 10; ++i) {
+        const float cy = fmodf(kFlakes[i][1] + tick * (36.0f + i * 4.0f), 248.0f);
+        Flake(static_cast<float>(kFlakes[i][0]), cy, kFlakes[i][2], kFlakes[i][3] / 100.0f + tick * kTau);
     }
+    DrawStar(tick);
 }
 
 }  // namespace
 
-void tree_release() { s_ready = false; }
+void tree_release() {
+    s_ready = false;
+    s_time = 0;
+}
 
 void tree_frame(float dt_sec) {
-    (void)dt_sec;
+    const int64_t t0 = esp_timer_get_time();
     if (!s_ready) {
-        InitTree();
+        Build();
         s_ready = true;
     }
-    display_copy_bg(true);
-    DrawTree();
-    s_tick = static_cast<uint16_t>(s_tick + 3);
+    s_time += dt_sec;
+    if (s_time >= kTurn) {
+        s_time = fmodf(s_time, kTurn);
+    }
+    FillBlack();
+    Draw(s_time / kTurn);
     display_flush_full();
+    const int64_t us = esp_timer_get_time() - t0;
+    if (!s_slow && us > 45000) {
+        s_slow = true;
+        ESP_LOGW(kTag, "一帧 %lld us", static_cast<long long>(us));
+    }
 }
