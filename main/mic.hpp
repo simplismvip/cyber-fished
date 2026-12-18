@@ -11,3 +11,7 @@ bool mic_live();
 void mic_wave(int16_t* dst, int n);
 // 低音包络 0..255。只有 mic_live() 时有效。
 int mic_beat();
+// 和 baby_cry 同一套：去掉直流后的 dBFS 再加 108，限制在 0..120。
+// 麦克风正在采集时才更新。
+bool mic_noise_ready();
+float mic_noise_db();

@@ -6,6 +6,8 @@
 #include <driver/i2s_std.h>
 #include <esp_log.h>
 
+#include <cmath>
+
 namespace {
 
 constexpr const char* kTag = "mic";
@@ -22,6 +24,37 @@ int s_lp = 0;
 int s_env = 0;
 float s_probe_sec = 0;
 int s_probe_peak = 0;
+float s_noise_db = 0;
+bool s_noise_ready = false;
+
+void NoteNoise(const int16_t* pcm, int n) {
+    if (pcm == nullptr || n <= 0) {
+        return;
+    }
+    float sum = 0;
+    for (int i = 0; i < n; ++i) {
+        sum += static_cast<float>(pcm[i]);
+    }
+    const float mean = sum / static_cast<float>(n);
+    float acc = 0;
+    for (int i = 0; i < n; ++i) {
+        const float x = (static_cast<float>(pcm[i]) - mean) / 32768.0f;
+        acc += x * x;
+    }
+    float rms = std::sqrt(acc / static_cast<float>(n));
+    if (rms < 1.0e-6f) {
+        rms = 1.0e-6f;
+    }
+    float db = 20.0f * std::log10(rms) + 108.0f;
+    if (db < 0.0f) {
+        db = 0.0f;
+    }
+    if (db > 120.0f) {
+        db = 120.0f;
+    }
+    s_noise_db = db;
+    s_noise_ready = true;
+}
 
 enum class Mode { Idle, Probe, Live, Absent };
 Mode s_mode = Mode::Idle;
@@ -99,6 +132,8 @@ void Drain() {
             break;
         }
         const int frames = static_cast<int>(bytes / sizeof(int32_t) / 2);
+        int16_t hop[64];
+        int hop_n = 0;
         for (int i = 0; i < frames; ++i) {
             const int32_t left = raw[i * 2];
             const int abs_left = left < 0 ? -left : left;
@@ -112,8 +147,13 @@ void Drain() {
             } else if (sample < -32768) {
                 sample = -32768;
             }
-            Push(static_cast<int16_t>(sample));
+            const int16_t pcm = static_cast<int16_t>(sample);
+            if (hop_n < 64) {
+                hop[hop_n++] = pcm;
+            }
+            Push(pcm);
         }
+        NoteNoise(hop, hop_n);
     }
     if (s_frame_peak > s_agc) {
         s_agc = s_frame_peak;
@@ -171,6 +211,7 @@ void mic_poll(float dt_sec) {
 void mic_release() {
     Stop();
     s_mode = Mode::Idle;
+    s_noise_ready = false;
 }
 
 bool mic_live() {
@@ -204,6 +245,10 @@ void mic_wave(int16_t* dst, int n) {
         dst[i] = static_cast<int16_t>(v);
     }
 }
+
+bool mic_noise_ready() { return s_noise_ready; }
+
+float mic_noise_db() { return s_noise_db; }
 
 int mic_beat() {
     int beat = s_env * 255 / s_agc;

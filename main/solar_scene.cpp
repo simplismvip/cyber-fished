@@ -6,109 +6,32 @@
 
 namespace {
 
-constexpr int kPlanets = 8;
 constexpr int kCx = 120;
-constexpr int kCy = 120;
-constexpr float kDaysPerSec = 30.0f;
+constexpr int kCy = 104;
+constexpr int kRadius = 80;
+constexpr int kFlakes = 32;
 
-constexpr int16_t kSinQ15[256] = {
-    0,     804,   1608,   2410,   3212,   4011,   4808,   5602,  6393,  7179,  7962,  8739,  9512,  10278, 11039, 11793,
-    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530, 18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
-    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790, 27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
-    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971, 32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
-    32767, 32757, 32728, 32678, 32609, 32521, 32412, 32285, 32137, 31971, 31785, 31580, 31356, 31113, 30852, 30571,
-    30273, 29956, 29621, 29268, 28898, 28510, 28105, 27683, 27245, 26790, 26319, 25832, 25329, 24811, 24279, 23731,
-    23170, 22594, 22005, 21403, 20787, 20159, 19519, 18868, 18204, 17530, 16846, 16151, 15446, 14732, 14010, 13279,
-    12539, 11793, 11039, 10278, 9512,  8739,  7962,  7179,  6393,  5602,  4808,  4011,  3212,  2410,  1608,  804,
-    0,     -804,  -1608,  -2410,  -3212,  -4011,  -4808,  -5602, -6393, -7179, -7962, -8739, -9512, -10278, -11039, -11793,
-    -12539, -13279, -14010, -14732, -15446, -16151, -16846, -17530, -18204, -18868, -19519, -20159, -20787, -21403, -22005, -22594,
-    -23170, -23731, -24279, -24811, -25329, -25832, -26319, -26790, -27245, -27683, -28105, -28510, -28898, -29268, -29621, -29956,
-    -30273, -30571, -30852, -31113, -31356, -31580, -31785, -31971, -32137, -32285, -32412, -32521, -32609, -32678, -32728, -32757,
-    -32767, -32757, -32728, -32678, -32609, -32521, -32412, -32285, -32137, -31971, -31785, -31580, -31356, -31113, -30852, -30571,
-    -30273, -29956, -29621, -29268, -28898, -28510, -28105, -27683, -27245, -26790, -26319, -25832, -25329, -24811, -24279, -23731,
-    -23170, -22594, -22005, -21403, -20787, -20159, -19519, -18868, -18204, -17530, -16846, -16151, -15446, -14732, -14010, -13279,
-    -12539, -11793, -11039, -10278, -9512, -8739, -7962, -7179, -6393, -5602, -4808, -4011, -3212, -2410, -1608, -804,
+struct Flake {
+    float x;
+    float y;
+    float speed;
+    int size;
 };
 
-struct Planet {
-    uint16_t period_days;
-    int16_t e_q15;
-    int16_t au_milli;
-    int16_t a_px;
-    int16_t b_px;
-    int16_t focus;
-    uint32_t phase_q8;
-    uint32_t inc_q8;
-    uint8_t color[3];
-    uint8_t radius;
-};
-
-Planet s_planets[kPlanets] = {
-    {88, 6737, 387, 0, 0, 0, 0, 0, {185, 179, 168}, 1},
-    {225, 223, 723, 0, 0, 0, 0, 0, {240, 217, 168}, 2},
-    {365, 547, 1000, 0, 0, 0, 0, 0, {121, 184, 229}, 2},
-    {687, 3060, 1524, 0, 0, 0, 0, 0, {209, 105, 63}, 2},
-    {4333, 1602, 5203, 0, 0, 0, 0, 0, {216, 168, 106}, 4},
-    {10759, 1857, 9537, 0, 0, 0, 0, 0, {224, 200, 138}, 3},
-    {30688, 1546, 19190, 0, 0, 0, 0, 0, {143, 211, 220}, 3},
-    {60190, 281, 30070, 0, 0, 0, 0, 0, {111, 141, 214}, 3},
-};
-
-constexpr uint16_t kStart[kPlanets] = {4000, 28000, 12000, 42000, 54000, 7000, 33000, 47000};
-
+Flake s_flakes[kFlakes];
 bool s_ready = false;
+float s_snow_y = 140.0f;
+float s_fill = 0;
 
-int16_t SinQ15(uint16_t angle) {
-    return kSinQ15[static_cast<uint8_t>(angle >> 8)];
-}
+constexpr float kSnowThin = 140.0f;
+constexpr float kSnowThick = 116.0f;
+constexpr float kFillSec = 48.0f;
+constexpr float kHoldSec = 2.4f;
 
-int16_t CosQ15(uint16_t angle) {
-    return kSinQ15[static_cast<uint8_t>((angle + 16384) >> 8)];
-}
-
-int32_t MulPx(int16_t px, int16_t q15) {
-    return (static_cast<int32_t>(px) * q15) >> 15;
-}
-
-int32_t MulQ15(int32_t a, int16_t b) {
-    return (a * b) >> 15;
-}
-
-uint16_t KeplerSolve(uint16_t mean, int16_t e_q15) {
-    int32_t eccentric = mean;
-    for (int i = 0; i < 3; ++i) {
-        eccentric = static_cast<int32_t>(mean) + MulQ15(e_q15, SinQ15(static_cast<uint16_t>(eccentric)));
-    }
-    return static_cast<uint16_t>(eccentric);
-}
-
-void SolarInit() {
-    for (int i = 0; i < kPlanets; ++i) {
-        Planet* planet = &s_planets[i];
-        const float au = planet->au_milli / 1000.0f;
-        const float e = planet->e_q15 / 32767.0f;
-        const float axis = 18.0f + 12.0f * (std::pow(au, 0.55f) - 0.5f);
-        planet->a_px = static_cast<int16_t>(axis + 0.5f);
-        planet->b_px = static_cast<int16_t>(axis * std::sqrt(1.0f - e * e) + 0.5f);
-        planet->focus = static_cast<int16_t>(-axis * e);
-        planet->phase_q8 = static_cast<uint32_t>(kStart[i]) << 8;
-        planet->inc_q8 = static_cast<uint32_t>(65536.0 * 256.0 / planet->period_days);
-    }
-    s_ready = true;
-}
-
-void SolarStep(uint32_t milli_days) {
-    for (int i = 0; i < kPlanets; ++i) {
-        s_planets[i].phase_q8 += static_cast<uint32_t>((static_cast<uint64_t>(s_planets[i].inc_q8) * milli_days) / 1000);
-    }
-}
-
-void SolarPos(int index, int16_t* x, int16_t* y) {
-    const Planet* planet = &s_planets[index];
-    const uint16_t mean = static_cast<uint16_t>(planet->phase_q8 >> 8);
-    const uint16_t eccentric = KeplerSolve(mean, planet->e_q15);
-    *x = static_cast<int16_t>(MulPx(planet->a_px, CosQ15(eccentric)) + planet->focus);
-    *y = static_cast<int16_t>(MulPx(planet->b_px, SinQ15(eccentric)));
+bool Inside(int x, int y, int cx, int cy, int r) {
+    const int dx = x - cx;
+    const int dy = y - cy;
+    return dx * dx + dy * dy <= r * r;
 }
 
 void Plot(int x, int y, uint16_t color) {
@@ -118,106 +41,154 @@ void Plot(int x, int y, uint16_t color) {
     display_fb()[y * kScreenW + x] = color;
 }
 
-void FillDisc(int cx, int cy, int radius, uint16_t color) {
-    const int r2 = radius * radius;
-    for (int dy = -radius; dy <= radius; ++dy) {
-        for (int dx = -radius; dx <= radius; ++dx) {
-            if (dx * dx + dy * dy <= r2) {
-                Plot(cx + dx, cy + dy, color);
+void FillTri(int apex_y, int height, int half, uint16_t color) {
+    if (height < 1) {
+        return;
+    }
+    for (int row = 0; row <= height; ++row) {
+        const int span = half * row / height;
+        const int y = apex_y + row;
+        for (int x = kCx - span; x <= kCx + span; ++x) {
+            if (Inside(x, y, kCx, kCy, kRadius - 6)) {
+                Plot(x, y, color);
             }
         }
     }
 }
 
-void DrawOrbit(const Planet& planet) {
-    const uint16_t color = Rgb565(static_cast<uint8_t>(planet.color[0] / 5 + 36), static_cast<uint8_t>(planet.color[1] / 5 + 32),
-                                  static_cast<uint8_t>(planet.color[2] / 5 + 28));
-    for (int step = 0; step < 512; ++step) {
-        const uint16_t angle = static_cast<uint16_t>(step * 128);
-        const int x = kCx + static_cast<int>(MulPx(planet.a_px, CosQ15(angle)) + planet.focus);
-        const int y = kCy + static_cast<int>(MulPx(planet.b_px, SinQ15(angle)));
-        Plot(x, y, color);
+void DrawTree(int ground) {
+    const uint16_t trunk = Rgb565(110, 68, 40);
+    for (int y = ground - 16; y <= ground; ++y) {
+        for (int x = kCx - 3; x <= kCx + 3; ++x) {
+            if (Inside(x, y, kCx, kCy, kRadius - 8)) {
+                Plot(x, y, trunk);
+            }
+        }
+    }
+    // 尖在上、宽在下。上一版预览把每一层画反了。
+    FillTri(ground - 58, 22, 13, Rgb565(52, 150, 86));
+    FillTri(ground - 46, 24, 20, Rgb565(34, 118, 68));
+    FillTri(ground - 32, 26, 27, Rgb565(22, 86, 54));
+}
+
+float SnowTop(float x) {
+    return s_snow_y - 8.0f * std::cos((x - static_cast<float>(kCx)) / 46.0f);
+}
+
+void StepSnow(float dt) {
+    s_fill += dt;
+    if (s_fill < kFillSec) {
+        const float t = s_fill / kFillSec;
+        s_snow_y = kSnowThin + (kSnowThick - kSnowThin) * t;
+    } else if (s_fill < kFillSec + kHoldSec) {
+        s_snow_y = kSnowThick;
+    } else {
+        s_fill = 0;
+        s_snow_y = kSnowThin;
     }
 }
 
-struct Star {
-    uint8_t x;
-    uint8_t y;
-    uint8_t phase;
-    uint8_t tint;
-};
-
-constexpr Star kStars[] = {
-    {18, 20, 0, 0},    {48, 14, 53, 1},   {86, 26, 106, 0},  {164, 16, 159, 2}, {206, 22, 212, 0}, {228, 18, 9, 1},
-    {12, 54, 62, 0},   {24, 98, 115, 2},  {14, 146, 168, 0}, {20, 198, 221, 1}, {16, 228, 18, 0},  {232, 58, 71, 2},
-    {224, 108, 124, 0},{230, 162, 177, 1},{218, 206, 230, 0},{226, 232, 27, 2}, {58, 228, 80, 0},  {112, 222, 133, 1},
-    {168, 230, 186, 0},{204, 216, 239, 2},{40, 168, 36, 1},  {72, 188, 89, 0},  {36, 124, 142, 2}, {196, 46, 195, 0},
-    {168, 68, 248, 1}, {208, 92, 45, 0},  {184, 136, 98, 2}, {214, 154, 151, 0},{92, 44, 204, 1},  {60, 70, 1, 0},
-    {34, 42, 54, 2},   {150, 204, 107, 0},{128, 210, 160, 1},{86, 206, 213, 0}, {102, 92, 10, 2},  {146, 84, 63, 0},
-    {94, 154, 116, 1}, {156, 158, 169, 0},{68, 116, 222, 2}, {174, 114, 19, 0}, {118, 64, 72, 1},  {122, 184, 125, 0},
-    {48, 148, 178, 2}, {190, 188, 231, 0},{158, 38, 28, 1},  {188, 72, 81, 0},
-};
-
-uint16_t s_twinkle = 0;
-
-void DrawStars() {
-    for (const Star& star : kStars) {
-        const int wave = SinQ15(static_cast<uint16_t>(s_twinkle + (static_cast<uint16_t>(star.phase) << 8)));
-        const int u = (wave + 32768) >> 8;
-        int bri = 32 + (u * u) / 260;
-        if (bri > 255) {
-            bri = 255;
+void DrawGlobe() {
+    const uint16_t rim = Rgb565(214, 232, 244);
+    const uint16_t glass = Rgb565(16, 22, 36);
+    for (int y = kCy - kRadius - 2; y <= kCy + kRadius + 2; ++y) {
+        for (int x = kCx - kRadius - 2; x <= kCx + kRadius + 2; ++x) {
+            const int dx = x - kCx;
+            const int dy = y - kCy;
+            const int d2 = dx * dx + dy * dy;
+            if (d2 > (kRadius + 1) * (kRadius + 1)) {
+                continue;
+            }
+            if (d2 >= (kRadius - 3) * (kRadius - 3)) {
+                Plot(x, y, rim);
+            } else {
+                Plot(x, y, glass);
+            }
         }
-        uint8_t r = static_cast<uint8_t>(bri);
-        uint8_t g = static_cast<uint8_t>(bri);
-        uint8_t b = static_cast<uint8_t>(bri * 15 / 16);
-        if (star.tint == 1) {
-            r = static_cast<uint8_t>(bri * 3 / 5);
-            g = static_cast<uint8_t>(bri * 5 / 6);
-            b = static_cast<uint8_t>(bri);
-        } else if (star.tint == 2) {
-            r = static_cast<uint8_t>(bri);
-            g = static_cast<uint8_t>(bri * 5 / 6);
-            b = static_cast<uint8_t>(bri * 2 / 5);
+    }
+
+    DrawTree(kCy + 28);
+
+    const uint16_t snow = Rgb565(206, 220, 232);
+    const uint16_t snow_top = Rgb565(244, 248, 252);
+    for (int y = kCy + 4; y <= kCy + kRadius - 4; ++y) {
+        for (int x = kCx - kRadius; x <= kCx + kRadius; ++x) {
+            if (!Inside(x, y, kCx, kCy, kRadius - 5)) {
+                continue;
+            }
+            const float ground = SnowTop(static_cast<float>(x));
+            if (static_cast<float>(y) >= ground) {
+                Plot(x, y, static_cast<float>(y) < ground + 3.0f ? snow_top : snow);
+            }
         }
-        Plot(star.x, star.y, Rgb565(r, g, b));
-        if (u > 175) {
-            const uint16_t glow = Rgb565(static_cast<uint8_t>(r / 3), static_cast<uint8_t>(g / 3), static_cast<uint8_t>(b / 3));
-            Plot(star.x - 1, star.y, glow);
-            Plot(star.x + 1, star.y, glow);
-            Plot(star.x, star.y - 1, glow);
-            Plot(star.x, star.y + 1, glow);
+    }
+
+    const uint16_t flake = Rgb565(250, 252, 255);
+    for (const Flake& item : s_flakes) {
+        const int fx = static_cast<int>(item.x);
+        const int fy = static_cast<int>(item.y);
+        if (static_cast<float>(fy) >= SnowTop(item.x) - 1.0f) {
+            continue;
+        }
+        for (int dy = -item.size; dy <= item.size; ++dy) {
+            for (int dx = -item.size; dx <= item.size; ++dx) {
+                if (std::abs(dx) + std::abs(dy) > item.size) {
+                    continue;
+                }
+                if (Inside(fx + dx, fy + dy, kCx, kCy, kRadius - 8)) {
+                    Plot(fx + dx, fy + dy, flake);
+                }
+            }
+        }
+    }
+
+    for (int step = 200; step <= 330; step += 4) {
+        const float rad = step * 3.1415926f / 180.0f;
+        const int x = kCx + static_cast<int>(std::cos(rad) * 58.0f);
+        const int y = kCy + static_cast<int>(std::sin(rad) * 58.0f);
+        Plot(x, y, Rgb565(255, 255, 255));
+        Plot(x, y - 1, Rgb565(255, 255, 255));
+    }
+
+    const uint16_t wood = Rgb565(42, 30, 28);
+    const uint16_t wood_hi = Rgb565(96, 66, 48);
+    for (int y = 178; y <= 216; ++y) {
+        const int inset = y < 186 ? (186 - y) * 2 : (y > 208 ? (y - 208) : 0);
+        for (int x = 52 + inset; x <= 188 - inset; ++x) {
+            Plot(x, y, y >= 188 && y <= 208 && x >= 64 && x <= 176 ? wood_hi : wood);
+        }
+    }
+    for (int y = 168; y <= 178; ++y) {
+        const int half = 28 + (y - 168) * 4;
+        for (int x = kCx - half; x <= kCx + half; ++x) {
+            Plot(x, y, Rgb565(62, 44, 36));
         }
     }
 }
 
-void DrawSaturnRing(int cx, int cy) {
-    const uint16_t color = Rgb565(210, 188, 130);
-    for (int step = 0; step < 96; ++step) {
-        const uint16_t angle = static_cast<uint16_t>(step * 682);
-        Plot(cx + static_cast<int>(MulPx(8, CosQ15(angle))), cy + static_cast<int>(MulPx(3, SinQ15(angle))), color);
+void InitFlakes() {
+    for (int i = 0; i < kFlakes; ++i) {
+        const float ang = i * 2.399f;
+        const float rad = 10.0f + static_cast<float>((i * 19) % 60);
+        s_flakes[i].x = kCx + std::cos(ang) * rad;
+        s_flakes[i].y = kCy - 62.0f + static_cast<float>((i * 29) % 100);
+        s_flakes[i].speed = 10.0f + static_cast<float>(i % 5) * 3.0f;
+        s_flakes[i].size = (i % 5 == 0) ? 2 : 1;
     }
+    s_ready = true;
 }
 
-void DrawSolar() {
-    DrawStars();
-    for (int i = 0; i < kPlanets; ++i) {
-        DrawOrbit(s_planets[i]);
-    }
-    FillDisc(kCx, kCy, 8, Rgb565(255, 140, 32));
-    FillDisc(kCx, kCy, 5, Rgb565(255, 206, 64));
-    FillDisc(kCx, kCy, 2, Rgb565(255, 246, 210));
-    for (int i = 0; i < kPlanets; ++i) {
-        int16_t dx = 0;
-        int16_t dy = 0;
-        SolarPos(i, &dx, &dy);
-        const int x = kCx + dx;
-        const int y = kCy + dy;
-        if (i == 5) {
-            DrawSaturnRing(x, y);
+void StepFlakes(float dt) {
+    for (Flake& item : s_flakes) {
+        item.y += item.speed * dt;
+        const int x = static_cast<int>(item.x);
+        const int y = static_cast<int>(item.y);
+        if (static_cast<float>(y) >= SnowTop(item.x) || !Inside(x, y, kCx, kCy, kRadius - 10)) {
+            const float ang = item.x * 0.17f + item.speed;
+            const float rad = 12.0f + std::fmod(item.speed * 7.0f, 52.0f);
+            item.x = kCx + std::cos(ang) * rad;
+            item.y = kCy - 64.0f;
         }
-        const Planet& planet = s_planets[i];
-        FillDisc(x, y, planet.radius, Rgb565(planet.color[0], planet.color[1], planet.color[2]));
     }
 }
 
@@ -225,7 +196,7 @@ void DrawSolar() {
 
 void solar_frame(float dt_sec) {
     if (!s_ready) {
-        SolarInit();
+        InitFlakes();
     }
     if (dt_sec > 0.1f) {
         dt_sec = 0.1f;
@@ -233,9 +204,9 @@ void solar_frame(float dt_sec) {
     if (dt_sec < 0) {
         dt_sec = 0;
     }
-    SolarStep(static_cast<uint32_t>(dt_sec * kDaysPerSec * 1000.0f));
-    s_twinkle = static_cast<uint16_t>(s_twinkle + static_cast<uint16_t>(dt_sec * 36000.0f));
+    StepSnow(dt_sec);
+    StepFlakes(dt_sec);
     display_copy_bg(true);
-    DrawSolar();
+    DrawGlobe();
     display_flush_full();
 }

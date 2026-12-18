@@ -306,7 +306,7 @@ def wave_sample(t: float, ang: float) -> float:
 def ring_points(t: float) -> list[tuple[float, float]]:
     n = 120
     base = 82.0
-    amp = 16.0
+    amp = 30.0
     spin = t * 0.55
     pts = []
     for i in range(n):
@@ -316,12 +316,44 @@ def ring_points(t: float) -> list[tuple[float, float]]:
     return pts
 
 
+def keep_bright(cv: Canvas, x: int, y: int, r: int, g: int, b: int) -> None:
+    if not (0 <= x < W and 0 <= y < H):
+        return
+    i = (y * W + x) * 3
+    cv.buf[i] = max(cv.buf[i], r)
+    cv.buf[i + 1] = max(cv.buf[i + 1], g)
+    cv.buf[i + 2] = max(cv.buf[i + 2], b)
+
+
 def draw_ring(cv: Canvas, pts: list[tuple[float, float]], color: tuple[int, int, int], width: int) -> None:
     n = len(pts)
+    span = max(1, width * width)
     for i in range(n):
         x0, y0 = pts[i]
         x1, y1 = pts[(i + 1) % n]
-        line_add(cv, x0, y0, x1, y1, color, width)
+        dx = x1 - x0
+        dy = y1 - y0
+        length = math.hypot(dx, dy)
+        steps = max(1, int(length))
+        px = -dy / length if length else 0.0
+        py = dx / length if length else 0.0
+        for s in range(steps + 1):
+            t = s / steps
+            x = x0 + dx * t
+            y = y0 + dy * t
+            for w in range(-width, width + 1):
+                edge = width - abs(w)
+                k = edge * edge * 255 // span
+                if k < 8:
+                    continue
+                keep_bright(
+                    cv,
+                    int(x + px * w),
+                    int(y + py * w),
+                    color[0] * k // 255,
+                    color[1] * k // 255,
+                    color[2] * k // 255,
+                )
 
 
 def fill_glow(cv: Canvas, radius: float, color: tuple[int, int, int], power: float) -> None:
@@ -352,10 +384,10 @@ def render_ring() -> list[Image.Image]:
         if len(history) > 3:
             history.pop(0)
         if len(history) >= 3:
-            draw_ring(cv, history[0], (24, 70, 110), 2)
+            draw_ring(cv, history[0], (24, 70, 110), 4)
         if len(history) >= 2:
-            draw_ring(cv, history[-2], (50, 150, 210), 2)
-        draw_ring(cv, pts, (90, 220, 255), 4)
+            draw_ring(cv, history[-2], (50, 150, 210), 5)
+        draw_ring(cv, pts, (90, 220, 255), 6)
         draw_ring(cv, pts, (235, 255, 255), 1)
         fill_glow(cv, 14 + beat * 34, (180, 245, 255), 1.6)
         out.append(cv.image())

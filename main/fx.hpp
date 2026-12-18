@@ -224,12 +224,12 @@ inline void AddLine(int x0, int y0, int x1, int y1, uint16_t color, int width) {
         }
         return;
     }
-    if (width > 4) {
-        width = 4;
+    if (width > 6) {
+        width = 6;
     }
     const int px = -dy * 256 / len;
     const int py = dx * 256 / len;
-    uint16_t shade[9];
+    uint16_t shade[13];
     for (int w = -width; w <= width; ++w) {
         int fall = 255 - (w < 0 ? -w : w) * 220 / (width + 1);
         if (fall < 20) {

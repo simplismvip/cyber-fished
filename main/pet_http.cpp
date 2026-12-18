@@ -39,7 +39,7 @@ const char* SceneLabel(uint8_t scene) {
         case 4:
             return "篝火";
         case 5:
-            return "太阳系";
+            return "雪景球";
         case 6:
             return "烟花";
         case 7:

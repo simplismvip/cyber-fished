@@ -1,5 +1,6 @@
 #include "bars_scene.hpp"
 
+#include "assets.hpp"
 #include "display.hpp"
 #include "fx.hpp"
 #include "mic.hpp"
@@ -8,6 +9,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 
 namespace {
 
@@ -25,6 +27,8 @@ float s_time = 0;
 constexpr uint32_t kDefaultInk = 0x005ADCFFu;
 std::atomic<uint32_t> s_ink{kDefaultInk};
 std::atomic<bool> s_ready{false};
+int s_db_shown = -1;
+float s_db_age = 0;
 
 struct Ink {
     int r;
@@ -112,7 +116,7 @@ float Kick(float t) {
 }
 
 void PointAt(Pt* pt, int ang, int sample) {
-    const int radius = 82 + sample * 16 / 127;
+    const int radius = 82 + sample * 30 / 127;
     pt->x = static_cast<int16_t>(120 + Cos256(ang) * radius / 127);
     pt->y = static_cast<int16_t>(120 + Sin256(ang) * radius / 127);
 }
@@ -166,12 +170,99 @@ void DrawGlow(int radius, int cr, int cg, int cb, bool soft) {
     }
 }
 
-void DrawRing(const Pt* pts, uint16_t color, int width) {
+void KeepBright(int x, int y, uint16_t src) {
+    if (static_cast<unsigned>(x) >= kScreenW || static_cast<unsigned>(y) >= kScreenH) {
+        return;
+    }
+    uint16_t* p = display_fb() + y * kScreenW + x;
+    const uint16_t dst = *p;
+    const int r = ((dst >> 11) & 31) > ((src >> 11) & 31) ? ((dst >> 11) & 31) : ((src >> 11) & 31);
+    const int g = ((dst >> 5) & 63) > ((src >> 5) & 63) ? ((dst >> 5) & 63) : ((src >> 5) & 63);
+    const int b = (dst & 31) > (src & 31) ? (dst & 31) : (src & 31);
+    *p = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+}
+
+void DrawSoftLine(int x0, int y0, int x1, int y1, Ink color, int width) {
+    const int dx = x1 - x0;
+    const int dy = y1 - y0;
+    const int adx = dx < 0 ? -dx : dx;
+    const int ady = dy < 0 ? -dy : dy;
+    int len = adx > ady ? adx : ady;
+    if (len < 1) {
+        len = 1;
+    }
+    const int sx = dx * 256 / len;
+    const int sy = dy * 256 / len;
+    const int px = -dy * 256 / len;
+    const int py = dx * 256 / len;
+    int x = x0 << 8;
+    int y = y0 << 8;
+    const int span = width * width;
+    for (int i = 0; i <= len; ++i) {
+        const int bx = x >> 8;
+        const int by = y >> 8;
+        for (int w = -width; w <= width; ++w) {
+            const int aw = w < 0 ? -w : w;
+            const int edge = width - aw;
+            const int k = edge * edge * 255 / span;
+            if (k < 8) {
+                continue;
+            }
+            KeepBright(bx + ((px * w) >> 8), by + ((py * w) >> 8),
+                       Rgb565(static_cast<uint8_t>(color.r * k / 255), static_cast<uint8_t>(color.g * k / 255),
+                              static_cast<uint8_t>(color.b * k / 255)));
+        }
+        x += sx;
+        y += sy;
+    }
+}
+
+void DrawRing(const Pt* pts, Ink color, int width) {
     for (int i = 0; i < kN; ++i) {
         const Pt& a = pts[i];
         const Pt& b = pts[(i + 1) % kN];
-        AddLine(a.x, a.y, b.x, b.y, color, width);
+        DrawSoftLine(a.x, a.y, b.x, b.y, color, width);
     }
+}
+
+void StepDb(float dt_sec) {
+    s_db_age += dt_sec;
+    if (s_db_shown >= 0 && s_db_age < 1.0f) {
+        return;
+    }
+    s_db_age = 0;
+    if (!mic_noise_ready()) {
+        return;
+    }
+    int db = static_cast<int>(mic_noise_db() + 0.5f);
+    if (db < 0) {
+        db = 0;
+    }
+    if (db > 120) {
+        db = 120;
+    }
+    s_db_shown = db;
+}
+
+void DrawDb() {
+    if (s_db_shown < 0) {
+        return;
+    }
+    char text[12];
+    std::snprintf(text, sizeof(text), "%d", s_db_shown);
+    const int num_w = font_measure(text, 7);
+    const int num_h = font_line_height(text, 7);
+    // 预览里 db 大约 12 像素高，这里略放大到 16 像素。字模是 43 像素，按 16/43 缩小。
+    constexpr int kDbScale = 16 * 256 / 43;
+    const int db_w = font_measure("db", 3) * kDbScale / 256;
+    constexpr int kGap = 3;
+    constexpr int kRight = 230;
+    const int x = kRight - num_w - kGap - db_w;
+    const int y = 240 - 10 - num_h;
+    font_draw(x, y, text, 7, Rgb565(220, 246, 255));
+    const int db_cx = x + num_w + kGap + db_w / 2;
+    const int db_cy = y + num_h - 9;
+    font_draw_pop("db", 3, db_cx, db_cy, Rgb565(130, 196, 220), kDbScale, 0);
 }
 
 }  // namespace
@@ -196,6 +287,8 @@ void bars_frame(float dt_sec, bool entered) {
     if (entered) {
         s_hist_n = 0;
         s_time = 0;
+        s_db_shown = -1;
+        s_db_age = 0;
         mic_on_enter();
     }
     if (dt_sec > 0.1f) {
@@ -203,6 +296,7 @@ void bars_frame(float dt_sec, bool entered) {
     }
     s_time += dt_sec;
     mic_poll(dt_sec);
+    StepDb(dt_sec);
 
     const bool live = mic_live();
     const int beat = live ? mic_beat() : static_cast<int>(Kick(s_time) * 255.0f);
@@ -222,13 +316,14 @@ void bars_frame(float dt_sec, bool entered) {
     display_copy_bg(true);
     DrawGlow(22 + beat * 28 / 255, glow.r, glow.g, glow.b, false);
     if (s_hist_n >= 3) {
-        DrawRing(s_hist[(s_slot + 1) % 3], Rgb565(static_cast<uint8_t>(old.r), static_cast<uint8_t>(old.g), static_cast<uint8_t>(old.b)), 2);
+        DrawRing(s_hist[(s_slot + 1) % 3], old, 4);
     }
     if (s_hist_n >= 2) {
-        DrawRing(s_hist[(s_slot + 2) % 3], Rgb565(static_cast<uint8_t>(mid.r), static_cast<uint8_t>(mid.g), static_cast<uint8_t>(mid.b)), 2);
+        DrawRing(s_hist[(s_slot + 2) % 3], mid, 5);
     }
-    DrawRing(pts, Rgb565(static_cast<uint8_t>(main.r), static_cast<uint8_t>(main.g), static_cast<uint8_t>(main.b)), 4);
-    DrawRing(pts, Rgb565(static_cast<uint8_t>(core.r), static_cast<uint8_t>(core.g), static_cast<uint8_t>(core.b)), 1);
+    DrawRing(pts, main, 6);
+    DrawRing(pts, core, 1);
     DrawGlow(14 + beat * 34 / 255, hot.r, hot.g, hot.b, true);
+    DrawDb();
     display_flush_full();
 }
