@@ -108,15 +108,15 @@ void Explode(Mote& rocket) {
     const int y = rocket.y;
     const int tint = rocket.tint;
     const bool willow = tint == 4;
-    const int speed = willow ? 70 : 104;
+    const int speed = willow ? 112 : 160;
     const int count = willow ? 26 : 32;
     for (int k = 0; k < count; ++k) {
         const int ang = (k * kRing / count + (Rnd() & 1)) % kRing;
-        const int sp = speed + static_cast<int>(Rnd() % 24) - 8;
-        SpawnSpark(x, y, ang, sp, tint, willow ? 46 : 36);
+        const int sp = speed + static_cast<int>(Rnd() % 28) - 10;
+        SpawnSpark(x, y, ang, sp, tint, willow ? 52 : 44);
     }
     for (int k = 0; k < 12; ++k) {
-        SpawnSpark(x, y, (k * 2) % kRing, speed / 2 + 10, 1, 22);
+        SpawnSpark(x, y, (k * 2) % kRing, speed / 2 + 16, 1, 26);
     }
     rocket.kind = 3;
     rocket.life = 5;
@@ -132,7 +132,7 @@ void Launch() {
     }
     Mote& rocket = s_motes[slot];
     rocket.kind = 1;
-    rocket.x = static_cast<int16_t>((40 + (Rnd() % 160)) << 4);
+    rocket.x = static_cast<int16_t>((56 + (Rnd() % 128)) << 4);
     rocket.y = static_cast<int16_t>(226 << 4);
     rocket.vx = static_cast<int16_t>((static_cast<int>(Rnd() % 5) - 2) << 3);
     rocket.vy = static_cast<int16_t>(-((12 + (Rnd() % 4)) << 4));
@@ -156,8 +156,8 @@ void Step() {
         mote.x = static_cast<int16_t>(mote.x + mote.vx);
         mote.y = static_cast<int16_t>(mote.y + mote.vy);
         if (mote.kind == 2) {
-            mote.vx = static_cast<int16_t>((mote.vx * 30) >> 5);
-            mote.vy = static_cast<int16_t>((mote.vy * 30) >> 5);
+            mote.vx = static_cast<int16_t>((mote.vx * 31) >> 5);
+            mote.vy = static_cast<int16_t>((mote.vy * 31) >> 5);
             mote.vy = static_cast<int16_t>(mote.vy + (mote.tint == 4 ? 14 : 8));
         } else {
             mote.vy = static_cast<int16_t>(mote.vy + 8);
@@ -183,10 +183,11 @@ void Step() {
 }
 
 void DrawStreak(const Mote& mote, int steps) {
+    const bool rocket = mote.kind == 1;
     for (int i = 0; i < steps; ++i) {
-        int scale = 150 + mote.life * 3 - i * 28;
-        if (mote.kind == 1) {
-            scale = 255 - i * 40;
+        int scale = 150 + mote.life * 3 - i * 22;
+        if (rocket) {
+            scale = 255 - i * 28;
         }
         if (scale < 70) {
             continue;
@@ -194,14 +195,10 @@ void DrawStreak(const Mote& mote, int steps) {
         const int x = (mote.x - mote.vx * i) >> 4;
         const int y = (mote.y - mote.vy * i) >> 4;
         const uint16_t color = Shade(mote.tint, scale);
-        Plot(x, y, color);
-        Plot(x + 1, y, color);
-        Plot(x, y + 1, color);
+        const int radius = rocket ? (i == 0 ? 4 : 3) : (i == 0 ? 3 : 2);
+        FillDisc(x, y, radius, color);
         if (i == 0) {
-            const uint16_t glow = Shade(mote.tint, scale / 2);
-            Plot(x - 1, y, glow);
-            Plot(x, y - 1, glow);
-            Plot(x + 1, y + 1, glow);
+            FillDisc(x, y, rocket ? 2 : 1, Rgb565(255, 250, 230));
         }
     }
 }
@@ -210,16 +207,16 @@ void Draw() {
     for (int i = 0; i < kMotes; ++i) {
         const Mote& mote = s_motes[i];
         if (mote.kind == 2) {
-            DrawStreak(mote, 4);
+            DrawStreak(mote, 5);
         }
     }
     for (int i = 0; i < kMotes; ++i) {
         const Mote& mote = s_motes[i];
         if (mote.kind == 1) {
-            DrawStreak(mote, 4);
+            DrawStreak(mote, 8);
         } else if (mote.kind == 3) {
-            FillDisc(mote.x >> 4, mote.y >> 4, mote.life + 4, Shade(mote.tint, 255));
-            FillDisc(mote.x >> 4, mote.y >> 4, 2, Rgb565(255, 250, 230));
+            FillDisc(mote.x >> 4, mote.y >> 4, mote.life + 10, Shade(mote.tint, 255));
+            FillDisc(mote.x >> 4, mote.y >> 4, 4, Rgb565(255, 250, 230));
         }
     }
 }
