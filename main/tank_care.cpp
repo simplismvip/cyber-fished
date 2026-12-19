@@ -16,6 +16,8 @@ namespace {
 
 constexpr int kOxyStepSec = 180;
 constexpr int kHungrySec = 40 * 60;
+constexpr int kFishBase = 3;
+constexpr int kFishMax = 5;
 constexpr float kAirSec = 12.0f;
 constexpr float kScareSec = 2.2f;
 constexpr float kRefractSec = 2.5f;
@@ -34,6 +36,7 @@ bool s_airing = false;
 float s_air_left = 0;
 int s_pellets = 4;
 int s_sense = 1;
+int s_fish_n = kFishBase;
 bool s_ready_temp = false;
 float s_temp = 0;
 float s_humid = 0;
@@ -123,6 +126,31 @@ long long ClockNow() {
 #endif
 }
 
+int OxyStepSec() {
+    if (s_fish_n <= 0) {
+        return 0;
+    }
+    return kOxyStepSec * kFishBase / s_fish_n;
+}
+
+int HungrySec() {
+    if (s_fish_n <= 0) {
+        return 0;
+    }
+    return kHungrySec * kFishBase / s_fish_n;
+}
+
+bool HungryNow() {
+    const int need = HungrySec();
+    if (need <= 0) {
+        return false;
+    }
+    if (s_have_eat) {
+        return s_since_eat >= static_cast<float>(need);
+    }
+    return s_boot >= static_cast<float>(need);
+}
+
 int ScareDelta() {
     if (s_sense <= 0) {
         return 18;
@@ -193,13 +221,19 @@ void ApplyWallClock() {
             s_oxy_at = now - static_cast<long long>(s_oxy_acc);
         }
     } else if (s_boot_oxy_at > 0 && now > s_boot_oxy_at) {
-        const int steps = static_cast<int>((now - s_boot_oxy_at) / kOxyStepSec);
-        s_oxygen = s_boot_oxygen - steps;
-        if (s_oxygen < 0) {
-            s_oxygen = 0;
+        const int step = OxyStepSec();
+        if (step > 0) {
+            const int steps = static_cast<int>((now - s_boot_oxy_at) / step);
+            s_oxygen = s_boot_oxygen - steps;
+            if (s_oxygen < 0) {
+                s_oxygen = 0;
+            }
+            s_oxy_at = s_boot_oxy_at + static_cast<long long>(steps) * step;
+            s_oxy_acc = static_cast<float>(now - s_oxy_at);
+        } else {
+            s_oxy_at = now;
+            s_oxy_acc = 0;
         }
-        s_oxy_at = s_boot_oxy_at + static_cast<long long>(steps) * kOxyStepSec;
-        s_oxy_acc = static_cast<float>(now - s_oxy_at);
     } else if (s_boot_oxy_at <= 0) {
         s_oxy_at = now;
     }
@@ -218,7 +252,10 @@ void StampOxygenTime() {
     if (ClockValid()) {
         s_oxy_at = ClockNow();
     } else if (s_oxy_at > 0) {
-        s_oxy_at += kOxyStepSec;
+        const int step = OxyStepSec();
+        if (step > 0) {
+            s_oxy_at += step;
+        }
     }
 }
 
@@ -234,6 +271,7 @@ void ResetState() {
     s_air_left = 0;
     s_pellets = 4;
     s_sense = 1;
+    s_fish_n = kFishBase;
     s_ready_temp = false;
     s_temp = 0;
     s_humid = 0;
@@ -285,14 +323,17 @@ void Tick(float dt) {
             MarkDirty();
         }
     } else {
-        s_oxy_acc += dt;
-        while (s_oxy_acc >= static_cast<float>(kOxyStepSec)) {
-            s_oxy_acc -= static_cast<float>(kOxyStepSec);
-            if (s_oxygen > 0) {
-                s_oxygen -= 1;
+        const int step = OxyStepSec();
+        if (step > 0) {
+            s_oxy_acc += dt;
+            while (s_oxy_acc >= static_cast<float>(step)) {
+                s_oxy_acc -= static_cast<float>(step);
+                if (s_oxygen > 0) {
+                    s_oxygen -= 1;
+                }
+                StampOxygenTime();
+                MarkDirty();
             }
-            StampOxygenTime();
-            MarkDirty();
         }
     }
     if (s_scared) {
@@ -398,12 +439,14 @@ void tank_care_init() {
     uint8_t pellets = 4;
     uint8_t sense = 1;
     uint8_t oxygen = 85;
+    uint8_t fish_n = kFishBase;
     int64_t oxy_at = 0;
     int64_t fed_at = 0;
     if (nvs_open("tank", NVS_READONLY, &handle) == ESP_OK) {
         nvs_get_u8(handle, "pellets", &pellets);
         nvs_get_u8(handle, "sense", &sense);
         nvs_get_u8(handle, "oxygen", &oxygen);
+        nvs_get_u8(handle, "fish_n", &fish_n);
         nvs_get_i64(handle, "oxy_at", &oxy_at);
         nvs_get_i64(handle, "fed_at", &fed_at);
         nvs_close(handle);
@@ -416,6 +459,9 @@ void tank_care_init() {
     }
     if (oxygen <= 100) {
         s_oxygen = oxygen;
+    }
+    if (fish_n <= kFishMax) {
+        s_fish_n = fish_n;
     }
     s_oxy_at = oxy_at;
     s_fed_at = fed_at;
@@ -446,6 +492,30 @@ void tank_care_flush() {
         return;
     }
     Save();
+}
+
+void tank_care_set_fish(int n) {
+    Lock lock;
+    if (!lock.ok()) {
+        return;
+    }
+    if (n < 0) {
+        n = 0;
+    }
+    if (n > kFishMax) {
+        n = kFishMax;
+    }
+    if (n == s_fish_n) {
+        return;
+    }
+    const int old_step = OxyStepSec();
+    s_fish_n = n;
+    const int new_step = OxyStepSec();
+    if (old_step > 0 && new_step > 0) {
+        s_oxy_acc = s_oxy_acc * static_cast<float>(new_step) / static_cast<float>(old_step);
+    } else {
+        s_oxy_acc = 0;
+    }
 }
 
 void tank_care_note_eaten() {
@@ -534,10 +604,7 @@ bool tank_care_hungry() {
     if (!lock.ok()) {
         return false;
     }
-    if (s_have_eat) {
-        return s_since_eat >= static_cast<float>(kHungrySec);
-    }
-    return s_boot >= static_cast<float>(kHungrySec);
+    return HungryNow();
 }
 
 bool tank_care_low_air() {
@@ -573,8 +640,7 @@ const char* tank_care_health() {
     if (s_oxygen < 40) {
         return "lowair";
     }
-    if (s_have_eat ? s_since_eat >= static_cast<float>(kHungrySec)
-                   : s_boot >= static_cast<float>(kHungrySec)) {
+    if (HungryNow()) {
         return "hungry";
     }
     if (s_cold) {
@@ -659,8 +725,7 @@ float tank_care_speed_scale() {
     } else if (s_hot) {
         scale *= 1.25f;
     }
-    const bool hungry = s_have_eat ? s_since_eat >= static_cast<float>(kHungrySec)
-                                   : s_boot >= static_cast<float>(kHungrySec);
+    const bool hungry = HungryNow();
     if (hungry) {
         scale *= 0.8f;
     }

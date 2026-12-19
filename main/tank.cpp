@@ -415,6 +415,7 @@ void FinishCatch() {
     if (want > 0) {
         s_want.store(want - 1);
         SaveWant();
+        tank_care_set_fish(s_want.load());
     }
     s_hook_on = false;
     SetPlay(kCaught);
@@ -424,6 +425,7 @@ void UpdatePlay(float dt) {
     if (s_add_req.exchange(0) != 0 && s_play.load() == kIdle && s_want.load() < kFishMax) {
         s_want.store(s_want.load() + 1);
         SaveWant();
+        tank_care_set_fish(s_want.load());
         s_drop_next = true;
         s_enter_in = 0.15f;
     }
@@ -992,6 +994,7 @@ void tank_init() {
         SpawnBubble(Randf(30, 210), Randf(40, 180));
     }
     tank_care_init();
+    tank_care_set_fish(s_want.load());
 }
 
 void tank_request_feed() { s_feed_req.store(1); }

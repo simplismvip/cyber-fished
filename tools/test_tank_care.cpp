@@ -187,6 +187,47 @@ int main() {
     tank_care_note_noise_for_test(true, true, 40.0f, 2.0f);
     Expect(std::strcmp(tank_care_hear(), "quiet") == 0, "negative hear dt ignored");
 
+    tank_care_reset_for_test();
+    tank_care_set_fish(3);
+    tank_care_advance_for_test(180);
+    Expect(tank_care_oxygen() == 84, "three fish keep the old oxygen step");
+    tank_care_advance_for_test(40 * 60 - 180);
+    Expect(tank_care_hungry(), "three fish keep the old hunger time");
+
+    tank_care_reset_for_test();
+    tank_care_set_fish(5);
+    tank_care_advance_for_test(107);
+    Expect(tank_care_oxygen() == 85, "five fish have not finished a faster oxygen step");
+    tank_care_advance_for_test(1);
+    Expect(tank_care_oxygen() == 84, "five fish drop oxygen sooner");
+    tank_care_advance_for_test(24 * 60 - 108);
+    Expect(tank_care_hungry(), "five fish get hungry sooner");
+
+    tank_care_reset_for_test();
+    tank_care_set_fish(1);
+    tank_care_advance_for_test(539);
+    Expect(tank_care_oxygen() == 85, "one fish holds oxygen past the three-fish step");
+    tank_care_advance_for_test(1);
+    Expect(tank_care_oxygen() == 84, "one fish drops oxygen later");
+    tank_care_advance_for_test(40 * 60);
+    Expect(!tank_care_hungry(), "one fish stays fed past the three-fish hunger time");
+    tank_care_advance_for_test(120 * 60 - 40 * 60 - 540);
+    Expect(tank_care_hungry(), "one fish gets hungry later");
+
+    tank_care_reset_for_test();
+    tank_care_set_fish(0);
+    tank_care_advance_for_test(40 * 60);
+    Expect(tank_care_oxygen() == 85, "empty tank keeps oxygen");
+    Expect(!tank_care_hungry(), "empty tank does not get hungry");
+
+    tank_care_reset_for_test();
+    tank_care_restore_for_test(85, 10000, 0);
+    tank_care_set_fish(5);
+    tank_care_set_clock_for_test(true, 10000 + 216);
+    tank_care_poll(0);
+    tank_care_flush();
+    Expect(tank_care_oxygen() == 83, "catch-up uses the saved fish count");
+
     if (g_fails != 0) {
         return 1;
     }

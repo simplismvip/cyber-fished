@@ -4,6 +4,7 @@ void tank_care_init();
 void tank_care_poll(float dt_sec);
 void tank_care_flush();
 void tank_care_note_eaten();
+void tank_care_set_fish(int n);
 void tank_care_start_air();
 bool tank_care_set(int pellets, int sense);
 int tank_care_pellets();
