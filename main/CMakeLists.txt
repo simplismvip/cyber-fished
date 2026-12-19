@@ -11,6 +11,7 @@ idf_component_register(
         "button.cpp"
         "status_led.cpp"
         "tank.cpp"
+        "tank_care.cpp"
         "info_scene.cpp"
         "tree_scene.cpp"
         "bars_scene.cpp"

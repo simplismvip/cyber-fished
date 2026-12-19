@@ -9,6 +9,7 @@
 #include "pendulum_scene.hpp"
 #include "photo_scene.hpp"
 #include "tank.hpp"
+#include "tank_care.hpp"
 #include "wifi_provision.hpp"
 #include "wifi_time.hpp"
 
@@ -99,6 +100,14 @@ constexpr char kPage[] =
     ".bar i{display:block;height:100%;width:0;background:#e7c99a}"
     "#tank>button,#mochi>button{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;"
     "border-radius:14px;background:#f3e6cf;color:#2a2118}"
+    "#tank h1{padding-bottom:12px;border-bottom:1px solid #3a3228;margin-bottom:4px}"
+    "#tank .tank_card{background:#2a241e;border-radius:18px;padding:16px 18px;margin-top:14px}"
+    "#tank .tank_card h2,#tank_health{margin:0;font-size:22px;font-weight:600;color:#f3e6cf}"
+    "#tank_line,#tank_why,#tank_env{margin:8px 0 0;color:#b7aa96;font-size:15px;line-height:1.5}"
+    "#tank label{display:block;margin:0;color:#b7aa96;font-size:14px}"
+    "#tank label+label{margin-top:14px}"
+    "#tank select{display:block;width:100%;box-sizing:border-box;margin-top:8px;padding:12px 14px;"
+    "border:1px solid #3a3228;border-radius:12px;background:#1c1814;color:#f3e6cf;font-size:18px}"
     "small{display:block;color:#8d8274;margin-top:18px;line-height:1.5}"
     "body.photo{background:#07090b;color:#f4efe6;font-family:Avenir Next,PingFang SC,sans-serif}"
     "body.photo main{max-width:880px;padding:28px 16px 48px}"
@@ -174,9 +183,19 @@ constexpr char kPage[] =
     "#reel_prev{display:block;width:180px;height:180px;margin:16px auto;background:#000;image-rendering:pixelated}"
     "#reel input[type=file]{display:none}"
     "</style></head><body><main>"
-    "<section id=tank hidden><h1>鱼缸</h1><p class=line id=tank_line>……</p>"
-    "<button onclick=\"act('feed')\">喂鱼</button>"
-    "<small>屏幕停在鱼缸时，饲料从水面落下。长按机身按键也同样喂一次。</small></section>"
+    "<section id=tank hidden><h1>鱼缸</h1>"
+    "<div class=tank_card><h2>喂食</h2><p id=tank_line>……</p></div>"
+    "<div class=tank_card><p id=tank_health>安稳</p><p id=tank_why></p><p id=tank_env></p></div>"
+    "<button type=button onclick=\"act('feed')\">喂鱼</button>"
+    "<button type=button onclick=\"airNow()\">增氧</button>"
+    "<div class=tank_card>"
+    "<label>一次投喂<select id=tank_pellets>"
+    "<option value=2>2</option><option value=4 selected>4</option><option value=6>6</option>"
+    "</select></label>"
+    "<label>吓跑灵敏度<select id=tank_sense>"
+    "<option value=0>低</option><option value=1 selected>中</option><option value=2>高</option>"
+    "</select></label></div>"
+    "<small>屏幕停在鱼缸时，饲料从水面落下。长按机身按键也同样喂一次。健康、温度和氧气只显示在这里。</small></section>"
     "<section id=photo hidden>"
     "<header class=hero><h1>像素照片</h1><p class=tagline>裁切预览，生成后交给板子</p></header>"
     "<div class=cols>"
@@ -297,7 +316,25 @@ constexpr char kPage[] =
     "document.body.className=j.scene===15?'photo':'';"
     "document.title=j.name;"
     "if(j.scene===0){show('tank');"
-    "document.getElementById('tank_line').textContent=j.food>0?'饲料正从水面往下沉。':'三条鱼在缸里。点一下，撒一把饲料。'}"
+    "document.getElementById('tank_line').textContent=j.food>0?'饲料正从水面往下沉。':'三条鱼在缸里。点一下，撒一把饲料。';"
+    "var hs={calm:'安稳',hungry:'饿了',lowair:'缺氧',cold:'偏冷',hot:'偏热',scare:'刚受惊'};"
+    "document.getElementById('tank_health').textContent=hs[j.health]||'安稳';"
+    "var why=j.fed_min+' 分钟没吃到饲料 | 氧气 '+j.oxygen;"
+    "if(j.temp==null)why+=' | 温度还没读到';"
+    "else why+=' | '+(j.temp/10).toFixed(1)+'°C';"
+    "if(j.hear==='scare')why+=' | 刚被吓到';"
+    "else if(j.hear==='loud')why+=' | 有点吵';"
+    "document.getElementById('tank_why').textContent=why;"
+    "var env='';"
+    "if(j.temp==null)env='温度还没读到';"
+    "else env=(j.temp/10).toFixed(1)+'°C '+(j.climate==='cold'?'凉':j.climate==='hot'?'暖':'正好');"
+    "if(j.humid==null)env+=' · 湿度还没读到';"
+    "else env+=' · 湿度 '+j.humid+'%';"
+    "var hear={none:'没听到麦克风',quiet:'安静',loud:'有点吵',scare:'刚被吓到'};"
+    "env+=' · '+(hear[j.hear]||'没听到麦克风');"
+    "document.getElementById('tank_env').textContent=env;"
+    "document.getElementById('tank_pellets').value=String(j.pellets);"
+    "document.getElementById('tank_sense').value=j.sense==='low'?'0':j.sense==='high'?'2':'1'}"
     "else if(j.scene===3||j.scene===4){show('hue')}"
     "else if(j.scene===13||j.scene===14){show('count')}"
     "else if(j.scene===15){show('photo')}"
@@ -325,6 +362,12 @@ constexpr char kPage[] =
     "if(j.scene===24)swingFill(j)}).catch(fail).then(function(){pulling=false})}"
     "function fail(){var w=document.getElementById('who');if(w)w.textContent='没连上'}"
     "function act(n){fetch('/'+n,{method:'POST'}).then(function(){setTimeout(pull,350)}).catch(fail)}"
+    "function airNow(){fetch('/air',{method:'POST'}).then(function(){setTimeout(pull,350)}).catch(fail)}"
+    "function tankSave(){fetch('/tank',{method:'POST',headers:{'Content-Type':'application/json'},"
+    "body:JSON.stringify({pellets:+document.getElementById('tank_pellets').value,"
+    "sense:+document.getElementById('tank_sense').value})}).then(function(){setTimeout(pull,350)}).catch(fail)}"
+    "document.getElementById('tank_pellets').onchange=tankSave;"
+    "document.getElementById('tank_sense').onchange=tankSave;"
     "setInterval(function(){if(pulling)return;if(seen===23)fetch('/here');pull()},2500);"
     "var phImg=null,phNat={w:0,h:0},phCrop={x:0,y:0,s:0},phDrag=null;"
     "function phSay(t){document.getElementById('photo_line').textContent=t}"
@@ -651,16 +694,27 @@ esp_err_t StatusGet(httpd_req_t* req) {
     pendulum_status(&links, &swing, &tr, &tg, &tb);
     char trail[8];
     std::snprintf(trail, sizeof(trail), "%02X%02X%02X", tr, tg, tb);
-    char body[896];
+    char temp[12] = "null";
+    char humid[8] = "null";
+    if (tank_care_climate_ready()) {
+        std::snprintf(temp, sizeof(temp), "%d", tank_care_temp_tenths());
+        std::snprintf(humid, sizeof(humid), "%d", tank_care_humid());
+    }
+    char body[1280];
     std::snprintf(body, sizeof(body),
                   "{\"scene\":%u,\"name\":\"%s\",\"food\":%d,\"line\":\"%s\","
                   "\"energy\":%u,\"bond\":%u,\"social\":%u,\"company\":%u,\"asleep\":%u,"
                   "\"words\":\"%s\",\"color\":\"%s\",\"from\":%u,\"to\":%u,"
                   "\"flame\":\"%s\",\"ring\":\"%s\",\"mode\":%d,\"season\":%d,\"sky\":%d,\"petal\":\"%s\","
-                  "\"links\":%d,\"force\":%d,\"trail\":\"%s\"}",
+                  "\"links\":%d,\"force\":%d,\"trail\":\"%s\","
+                  "\"health\":\"%s\",\"oxygen\":%d,\"fed_min\":%d,\"temp\":%s,\"humid\":%s,"
+                  "\"climate\":\"%s\",\"air\":%d,\"hear\":\"%s\",\"pellets\":%d,\"sense\":\"%s\"}",
                   scene, SceneLabel(scene), tank_food_count(), status.line, status.energy, status.bond,
                   status.social, status.company, status.asleep, cheer.words, color, cheer.from_n,
-                  cheer.to_n, flame, ring, grow, bloom_season, bloom_sky, petal, links, swing, trail);
+                  cheer.to_n, flame, ring, grow, bloom_season, bloom_sky, petal, links, swing, trail,
+                  tank_care_health(), tank_care_oxygen(), tank_care_fed_min(), temp, humid,
+                  tank_care_climate(), tank_care_airing() ? 1 : 0, tank_care_hear(),
+                  tank_care_pellets(), tank_care_sense_name());
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, body);
@@ -851,6 +905,45 @@ int GrabNum(const char* json, const char* key, int fallback) {
         ++p;
     }
     return std::atoi(p);
+}
+
+esp_err_t AirPost(httpd_req_t* req) {
+    if (s_scene.load() != 0) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        return httpd_resp_sendstr(req, "现在不在鱼缸");
+    }
+    tank_request_air();
+    return SendOk(req);
+}
+
+esp_err_t TankPost(httpd_req_t* req) {
+    if (req->content_len == 0 || req->content_len > 96) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    char buf[97] = {};
+    int got = 0;
+    const int need = static_cast<int>(req->content_len);
+    while (got < need) {
+        const int r = httpd_req_recv(req, buf + got, need - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        got += r;
+    }
+    buf[got] = 0;
+    const int pellets = GrabNum(buf, "pellets", -1);
+    const int sense = GrabNum(buf, "sense", -1);
+    if (!tank_care_set(pellets, sense)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    return SendOk(req);
 }
 
 esp_err_t CountPost(httpd_req_t* req) {
@@ -1084,6 +1177,10 @@ bool StartServer() {
         .uri = "/flower", .method = HTTP_POST, .handler = FlowerPost, .user_ctx = nullptr};
     const httpd_uri_t pendulum = {
         .uri = "/pendulum", .method = HTTP_POST, .handler = PendulumPost, .user_ctx = nullptr};
+    const httpd_uri_t air = {
+        .uri = "/air", .method = HTTP_POST, .handler = AirPost, .user_ctx = nullptr};
+    const httpd_uri_t tank = {
+        .uri = "/tank", .method = HTTP_POST, .handler = TankPost, .user_ctx = nullptr};
     httpd_register_uri_handler(s_server, &root);
     httpd_register_uri_handler(s_server, &here);
     httpd_register_uri_handler(s_server, &status);
@@ -1099,6 +1196,8 @@ bool StartServer() {
     httpd_register_uri_handler(s_server, &bars);
     httpd_register_uri_handler(s_server, &flower);
     httpd_register_uri_handler(s_server, &pendulum);
+    httpd_register_uri_handler(s_server, &air);
+    httpd_register_uri_handler(s_server, &tank);
 
     char ip[16] = {};
     if (wifi_ip(ip, sizeof(ip))) {

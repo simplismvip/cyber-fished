@@ -1,0 +1,32 @@
+#pragma once
+
+void tank_care_init();
+void tank_care_poll(float dt_sec);
+void tank_care_flush();
+void tank_care_note_eaten();
+void tank_care_start_air();
+bool tank_care_set(int pellets, int sense);
+int tank_care_pellets();
+int tank_care_sense();
+const char* tank_care_sense_name();
+int tank_care_oxygen();
+bool tank_care_airing();
+bool tank_care_hungry();
+bool tank_care_low_air();
+bool tank_care_scared();
+bool tank_care_loud();
+const char* tank_care_health();
+const char* tank_care_climate();
+const char* tank_care_hear();
+int tank_care_fed_min();
+int tank_care_temp_tenths();
+int tank_care_humid();
+bool tank_care_climate_ready();
+float tank_care_speed_scale();
+void tank_care_reset_for_test();
+void tank_care_advance_for_test(int seconds);
+void tank_care_set_climate_for_test(bool ready, float temp_c, float humid);
+void tank_care_note_noise_for_test(bool live, bool ready, float db, float dt_sec);
+void tank_care_restore_for_test(int oxygen, long long oxy_at, long long fed_at);
+void tank_care_set_clock_for_test(bool valid, long long now);
+long long tank_care_fed_at_for_test();

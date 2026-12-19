@@ -3,6 +3,7 @@
 #include "assets.hpp"
 #include "blit.hpp"
 #include "display.hpp"
+#include "tank_care.hpp"
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -10,6 +11,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstring>
 
 namespace {
 
@@ -17,7 +19,7 @@ constexpr int kFishCount = 3;
 // 水母图是 26×34，绘制时放大一倍。鱼改用完整图，完整图正好是现在小图的两倍。
 constexpr int kJellyScale = 2;
 constexpr int kPelletCount = 6;
-constexpr int kBubbleCount = 8;
+constexpr int kBubbleCount = 16;
 constexpr int kPlantCount = 4;
 
 struct Actor {
@@ -45,6 +47,8 @@ struct Fish : Actor {
     bool turning = false;
     bool turn_flipped = false;
     bool leaving = false;
+    bool scare_latched = false;
+    float scare_tx = 0;
 };
 
 struct Mover : Actor {
@@ -91,6 +95,7 @@ float s_bubble_timer = 0.4f;
 int s_frames = 0;
 float s_fps_acc = 0;
 std::atomic<uint8_t> s_feed_req{0};
+std::atomic<uint8_t> s_air_req{0};
 
 float Randf(float a, float b) {
     return a + (static_cast<float>(esp_random()) / 4294967295.0f) * (b - a);
@@ -106,7 +111,22 @@ void Restore(Actor& a) {
 
 void Invalidate(Actor& a) { a.prev.valid = false; }
 
+int BubbleCap() { return tank_care_airing() ? 16 : 8; }
+
+int ActiveBubbles() {
+    int n = 0;
+    for (const Mover& b : s_bubbles) {
+        if (b.on) {
+            n += 1;
+        }
+    }
+    return n;
+}
+
 void SpawnBubble(float x, float y) {
+    if (ActiveBubbles() >= BubbleCap()) {
+        return;
+    }
     for (Mover& b : s_bubbles) {
         if (b.on) {
             continue;
@@ -114,7 +134,7 @@ void SpawnBubble(float x, float y) {
         b.on = true;
         b.x = x;
         b.y = y;
-        b.vy = Randf(18.0f, 32.0f);
+        b.vy = tank_care_airing() ? Randf(36.0f, 52.0f) : Randf(18.0f, 32.0f);
         return;
     }
 }
@@ -182,6 +202,8 @@ void EnterFish(Fish& f) {
     f.turn_flipped = false;
     f.turn = 0;
     f.leaving = false;
+    f.scare_latched = false;
+    f.scare_tx = 0;
     f.stay = Randf(9.0f, 15.0f);
     f.bob = Randf(0, 6.0f);
     f.phase = static_cast<int>(esp_random() & 255);
@@ -222,9 +244,97 @@ void UpdateFish(Fish& f, float dt) {
     f.pitch += (f.pitch_target - f.pitch) * dt * 2.2f;
     f.pitch = ClampPitch(f.pitch);
 
-    const bool hungry = !f.leaving && SeekFood(f);
+    if (!tank_care_scared()) {
+        f.scare_latched = false;
+    }
+    const bool scared = tank_care_scared() && !f.leaving;
+    const bool hungry = !scared && !f.leaving && SeekFood(f);
+    const bool hot_band = !tank_care_airing() && !tank_care_low_air() &&
+                          std::strcmp(tank_care_climate(), "hot") == 0;
+    if (scared) {
+        const float left = 24.0f;
+        const float right = static_cast<float>(kScreenW - 24);
+        const float mid = static_cast<float>(kScreenW) * 0.5f;
+        if (!f.scare_latched) {
+            f.scare_tx = f.x < mid ? right : left;
+            f.scare_latched = true;
+        }
+        if (f.scare_tx > mid) {
+            if (f.x > static_cast<float>(kScreenW) - 48.0f) {
+                f.scare_tx = left;
+            }
+        } else if (f.x < 48.0f) {
+            f.scare_tx = right;
+        }
+        f.tx = f.scare_tx;
+        f.ty = f.y;
+    } else if (!hungry && !f.leaving) {
+        bool care_target = false;
+        if (tank_care_airing()) {
+            float best = 1.0e9f;
+            for (const Mover& b : s_bubbles) {
+                if (!b.on) {
+                    continue;
+                }
+                const float dx = b.x - f.x;
+                const float dy = b.y - f.y;
+                const float d = dx * dx + dy * dy;
+                if (d < best) {
+                    best = d;
+                    f.tx = b.x;
+                    f.ty = b.y;
+                    care_target = true;
+                }
+            }
+        } else if (tank_care_loud()) {
+            f.tx = f.x < static_cast<float>(kScreenW) * 0.5f ? 36.0f : static_cast<float>(kScreenW - 36);
+            f.ty = f.y;
+            care_target = true;
+        } else if (tank_care_low_air()) {
+            f.tx = f.x;
+            f.ty = f.y;
+            if (f.ty < 36.0f) {
+                f.ty = 36.0f;
+            } else if (f.ty > 72.0f) {
+                f.ty = 72.0f;
+            }
+            care_target = true;
+        } else if (tank_care_hungry()) {
+            float best = 1.0e9f;
+            float plant_x = f.x;
+            for (const Plant& p : s_plants) {
+                const float dx = static_cast<float>(p.x) - f.x;
+                const float d = dx < 0 ? -dx : dx;
+                if (d < best) {
+                    best = d;
+                    plant_x = static_cast<float>(p.x);
+                }
+            }
+            if (best > 36.0f) {
+                f.tx = plant_x;
+            } else {
+                f.tx = f.x;
+            }
+            f.ty = f.y;
+            care_target = true;
+        }
+        if (hot_band) {
+            if (!care_target) {
+                f.tx = f.x;
+                f.ty = f.y;
+            }
+            if (f.ty < 40.0f) {
+                f.ty = 40.0f;
+            } else if (f.ty > 120.0f) {
+                f.ty = 120.0f;
+            }
+        }
+    }
     if (!f.turning) {
-        if (hungry) {
+        const bool care_steer =
+            !f.leaving && (tank_care_airing() || tank_care_loud() || tank_care_low_air() ||
+                           tank_care_hungry() || hot_band);
+        if (hungry || scared || care_steer) {
             const bool food_right = f.tx >= f.x;
             if (food_right != f.facing_right) {
                 f.turning = true;
@@ -260,7 +370,7 @@ void UpdateFish(Fish& f, float dt) {
         }
     }
 
-    float speed = 28.0f;
+    float speed = 28.0f * tank_care_speed_scale();
     if (f.turning) {
         f.turn += dt / 0.42f;
         const float turn_u = f.turn > 1.0f ? 1.0f : f.turn;
@@ -308,6 +418,7 @@ void UpdateFish(Fish& f, float dt) {
             const float ey = p.y - f.y;
             if (ex * ex + ey * ey < 28.0f * 28.0f) {
                 p.on = false;
+                tank_care_note_eaten();
                 SpawnBubble(f.x, f.y);
             }
         }
@@ -470,7 +581,11 @@ void DrawAll() {
             continue;
         }
         const Sprite* sp = assets_sprite(kSpBubble);
-        b.prev = blit_image(sp, static_cast<int>(b.x) - 8, static_cast<int>(b.y) - 8);
+        if (tank_care_airing() && sp != nullptr) {
+            b.prev = blit_tilt(sp, static_cast<int>(b.x) - sp->w, static_cast<int>(b.y) - sp->h, 0, 2);
+        } else {
+            b.prev = blit_image(sp, static_cast<int>(b.x) - 8, static_cast<int>(b.y) - 8);
+        }
     }
     for (Mover& p : s_pellets) {
         if (!p.on) {
@@ -503,9 +618,12 @@ void tank_init() {
     for (int i = 0; i < 4; ++i) {
         SpawnBubble(Randf(30, 210), Randf(40, 180));
     }
+    tank_care_init();
 }
 
 void tank_request_feed() { s_feed_req.store(1); }
+
+void tank_request_air() { s_air_req.store(1); }
 
 int tank_food_count() {
     int n = 0;
@@ -527,13 +645,16 @@ void tank_feed() {
         p.x = Randf(36.0f, 200.0f);
         p.y = Randf(6.0f, 18.0f);
         p.vy = Randf(28.0f, 46.0f);
-        if (++spawned >= 4) {
+        if (++spawned >= tank_care_pellets()) {
             break;
         }
     }
 }
 
 void tank_frame(float dt, bool fresh_background) {
+    if (s_air_req.exchange(0) != 0) {
+        tank_care_start_air();
+    }
     if (s_feed_req.exchange(0) != 0) {
         tank_feed();
     }
@@ -574,7 +695,8 @@ void tank_frame(float dt, bool fresh_background) {
     }
 
     for (Plant& p : s_plants) {
-        p.phase += dt * p.speed;
+        const float sway = std::strcmp(tank_care_climate(), "cold") == 0 ? 0.6f : 1.0f;
+        p.phase += dt * p.speed * sway;
         if (p.phase >= 256.0f) {
             p.phase -= 256.0f;
         }
@@ -596,7 +718,16 @@ void tank_frame(float dt, bool fresh_background) {
     }
     s_bubble_timer -= dt;
     if (s_bubble_timer <= 0) {
-        s_bubble_timer = Randf(0.7f, 1.6f);
+        if (tank_care_airing()) {
+            s_bubble_timer = Randf(0.18f, 0.36f);
+        } else {
+            s_bubble_timer = Randf(0.7f, 1.6f);
+            if (tank_care_low_air()) {
+                s_bubble_timer *= 2.0f;
+            } else if (std::strcmp(tank_care_climate(), "hot") == 0) {
+                s_bubble_timer *= 0.7f;
+            }
+        }
         SpawnBubble(Randf(20, 220), Randf(200, 236));
     }
     for (Mover& b : s_bubbles) {

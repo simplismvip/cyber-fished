@@ -6,6 +6,7 @@
 #include "display.hpp"
 #include "info_scene.hpp"
 #include "tank.hpp"
+#include "tank_care.hpp"
 #include "bars_scene.hpp"
 #include "mic.hpp"
 #include "clock_scene.hpp"
@@ -315,7 +316,7 @@ extern "C" void app_main(void) {
         if (scene != 2) {
             tree_release();
         }
-        if (scene != 3 && scene != 23) {
+        if (scene != 0 && scene != 3 && scene != 23) {
             mic_release();
         }
         if (scene != 4) {
@@ -332,6 +333,13 @@ extern "C" void app_main(void) {
         }
         desk_note_scene(scene);
         mochi_live(dt, scene == 23, scene == 23 && entered);
+        if (scene == 0) {
+            if (entered) {
+                mic_on_enter();
+            }
+            mic_poll(dt);
+        }
+        tank_care_poll(dt);
         if (scene == 0) {
             tank_frame(dt, entered);
         } else if (scene == 1) {
@@ -383,6 +391,7 @@ extern "C" void app_main(void) {
             pendulum_frame(dt);
         }
         entered = false;
+        tank_care_flush();
 
         const int spent_ms = static_cast<int>((esp_timer_get_time() - frame_start) / 1000);
 #if SCENE_BENCH
