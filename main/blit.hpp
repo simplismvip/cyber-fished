@@ -12,9 +12,10 @@ struct Rect {
 
 void blit_init();
 
-// dx,dy 是左上角。squash_q8 = 256 表示原始宽度。pitch 让鱼头随上升下降轻微倾斜。
+// dx,dy 是左上角。scale_q8 = 256 表示原图大小。squash_q8 = 256 表示不压扁宽度。
+// pitch 让鱼头随上升下降轻微倾斜。
 Rect blit_fish(const struct Sprite* sprite, int dx, int dy, bool flip, int phase, int tail_amp,
-               int squash_q8, int pitch);
+               int squash_q8, int pitch, int scale_q8 = 256);
 
 Rect blit_shear(const struct Sprite* sprite, int dx, int dy, int phase, int amp);
 

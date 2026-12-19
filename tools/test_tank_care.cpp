@@ -82,7 +82,7 @@ int main() {
     tank_care_note_noise_for_test(true, true, 53.0f, 0.05f);
     Expect(tank_care_scared(), "mid scare at +13");
     Expect(std::strcmp(tank_care_health(), "scare") == 0, "scare health");
-    tank_care_advance_for_test(2);
+    tank_care_advance_for_test(3);
     Expect(!tank_care_scared(), "scare ends");
 
     tank_care_reset_for_test();

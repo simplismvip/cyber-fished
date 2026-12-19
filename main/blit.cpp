@@ -57,15 +57,19 @@ void blit_init() {
 }
 
 Rect blit_fish(const Sprite* sprite, int dx, int dy, bool flip, int phase, int tail_amp, int squash_q8,
-               int pitch) {
-    if (sprite == nullptr || sprite->rgb == nullptr || squash_q8 < 64) {
+               int pitch, int scale_q8) {
+    if (sprite == nullptr || sprite->rgb == nullptr || squash_q8 < 64 || scale_q8 < 64) {
         return {};
     }
-    int dw = (sprite->w * squash_q8) >> 8;
+    int dw = sprite->w * scale_q8 / 256;
+    dw = (dw * squash_q8) >> 8;
     if (dw < 1) {
         dw = 1;
     }
-    const int dh = sprite->h;
+    int dh = sprite->h * scale_q8 / 256;
+    if (dh < 1) {
+        dh = 1;
+    }
     const int half = dw > 1 ? dw / 2 : 1;
     uint16_t* fb = display_fb();
     int min_shift = 0;
@@ -100,7 +104,8 @@ Rect blit_fish(const Sprite* sprite, int dx, int dy, bool flip, int phase, int t
             continue;
         }
         for (int y = 0; y < dh; ++y) {
-            const int si = y * sprite->w + sx;
+            const int sy = y * sprite->h / dh;
+            const int si = sy * sprite->w + sx;
             const int a = sprite->alpha[si];
             if (a < 8) {
                 continue;

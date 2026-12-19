@@ -17,7 +17,7 @@ namespace {
 constexpr int kOxyStepSec = 180;
 constexpr int kHungrySec = 40 * 60;
 constexpr float kAirSec = 12.0f;
-constexpr float kScareSec = 1.6f;
+constexpr float kScareSec = 2.2f;
 constexpr float kRefractSec = 2.5f;
 constexpr float kBaseSec = 2.0f;
 constexpr float kLoudSec = 1.5f;
