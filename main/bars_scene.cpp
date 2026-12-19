@@ -116,7 +116,7 @@ float Kick(float t) {
 }
 
 void PointAt(Pt* pt, int ang, int sample) {
-    const int radius = 82 + sample * 30 / 127;
+    const int radius = 82 + sample * 22 / 127;
     pt->x = static_cast<int16_t>(120 + Cos256(ang) * radius / 127);
     pt->y = static_cast<int16_t>(120 + Sin256(ang) * radius / 127);
 }
@@ -299,7 +299,11 @@ void bars_frame(float dt_sec, bool entered) {
     StepDb(dt_sec);
 
     const bool live = mic_live();
-    const int beat = live ? mic_beat() : static_cast<int>(Kick(s_time) * 255.0f);
+    int beat = live ? mic_beat() : static_cast<int>(Kick(s_time) * 255.0f);
+    if (live) {
+        // 轻声时中心光晕不要跟着自动增益一起胀满。
+        beat = beat * beat / 255;
+    }
     s_slot = (s_slot + 1) % 3;
     Pt* pts = s_hist[s_slot];
     if (live) {

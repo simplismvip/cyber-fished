@@ -13,6 +13,8 @@ namespace {
 constexpr const char* kTag = "mic";
 constexpr int kBuf = 512;
 constexpr int kProbeRaw = 800;
+// 律动波形不要跟着自动增益掉到很安静。底噪和轻声不该被拉满。
+constexpr int kWaveRefMin = 220;
 
 i2s_chan_handle_t s_rx = nullptr;
 int16_t s_buf[kBuf];
@@ -236,7 +238,11 @@ void mic_wave(int16_t* dst, int n) {
     int index = s_w - span;
     for (int i = 0; i < n; ++i) {
         const int16_t sample = s_buf[(index + i * step) & (kBuf - 1)];
-        int v = sample * 127 / s_agc;
+        int ref = s_agc;
+        if (ref < kWaveRefMin) {
+            ref = kWaveRefMin;
+        }
+        int v = sample * 127 / ref;
         if (v > 127) {
             v = 127;
         } else if (v < -127) {
