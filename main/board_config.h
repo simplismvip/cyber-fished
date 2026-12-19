@@ -36,6 +36,8 @@
 #define BOARD_LCD_MIRROR_Y 0
 // 模组在板上转了 90° 只是安装位置，不改变观看时的画面方向。
 #define BOARD_LCD_SWAP_XY 0
+// 棱镜转到最亮的一面时，画面会躺下。送屏前逆时针转 90°，这一面看起来就是正的。
+#define BOARD_LCD_ROTATE_CCW 1
 #define BOARD_LCD_X_GAP 0
 #define BOARD_LCD_Y_GAP 0
 
