@@ -2,157 +2,219 @@
 
 #include "display.hpp"
 
+#include <esp_partition.h>
+#include <esp_rom_crc.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
 namespace {
 
-constexpr int kFlies = 9;
+constexpr int kGrid = 30;
+constexpr int kPix = 6;
+constexpr int kOrigin = (kScreenW - kGrid * kPix) / 2;
+constexpr int kCells = kGrid * kGrid;
+constexpr int kFrameBytes = kCells * 2;
+constexpr int kMaxFrames = 12;
+constexpr int kHead = 12;
+constexpr int kBuiltin = 8;
+constexpr float kBuiltinHold = 0.09f;
 
-struct Fly {
-    int16_t x;
-    int16_t y;
-    int16_t vx;
-    int16_t vy;
-    uint8_t phase;
-    uint8_t blink;
-    uint8_t mode;
-    uint8_t timer;
-};
+extern const uint8_t gif001_start[] asm("_binary_gif001_bin_start");
+extern const uint8_t gif001_end[] asm("_binary_gif001_bin_end");
 
-Fly s_flies[kFlies];
-uint32_t s_rng = 0xF17E1u;
-bool s_ready = false;
+int s_frame = 0;
+float s_hold = 0;
+bool s_drawn = false;
+bool s_probed = false;
+bool s_store = false;
+int s_store_frames = 0;
+float s_store_hold = kBuiltinHold;
+std::atomic<bool> s_writing{false};
 
-uint8_t Rnd() {
-    s_rng ^= s_rng << 13;
-    s_rng ^= s_rng >> 17;
-    s_rng ^= s_rng << 5;
-    return static_cast<uint8_t>(s_rng >> 16);
+const esp_partition_t* GifPart() {
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "gif");
 }
 
-int16_t ClampSpeed(int v) {
-    if (v > 12) {
-        return 12;
+bool ReadStore() {
+    s_store = false;
+    const esp_partition_t* part = GifPart();
+    if (part == nullptr || part->size < static_cast<size_t>(kHead + kFrameBytes)) {
+        return false;
     }
-    if (v < -12) {
-        return -12;
+    uint8_t hdr[kHead];
+    if (esp_partition_read(part, 0, hdr, sizeof(hdr)) != ESP_OK || std::memcmp(hdr, "GF30", 4) != 0) {
+        return false;
     }
-    return static_cast<int16_t>(v);
+    const int frames = hdr[4] | (hdr[5] << 8);
+    const int delay = hdr[6] | (hdr[7] << 8);
+    const uint32_t crc = static_cast<uint32_t>(hdr[8]) | (static_cast<uint32_t>(hdr[9]) << 8) |
+                         (static_cast<uint32_t>(hdr[10]) << 16) | (static_cast<uint32_t>(hdr[11]) << 24);
+    if (frames < 1 || frames > kMaxFrames || delay < 40 || delay > 400) {
+        return false;
+    }
+    uint32_t got = 0;
+    uint8_t buf[256];
+    size_t left = static_cast<size_t>(frames) * kFrameBytes;
+    size_t off = kHead;
+    while (left > 0) {
+        const size_t n = left > sizeof(buf) ? sizeof(buf) : left;
+        if (esp_partition_read(part, off, buf, n) != ESP_OK) {
+            return false;
+        }
+        got = esp_rom_crc32_le(got, buf, n);
+        off += n;
+        left -= n;
+    }
+    if (got != crc) {
+        return false;
+    }
+    s_store_frames = frames;
+    s_store_hold = static_cast<float>(delay) / 1000.0f;
+    s_store = true;
+    return true;
 }
 
-void Retarget(Fly& fly) {
-    if ((Rnd() % 3) == 0) {
-        fly.mode = 1;
-        fly.vx = 0;
-        fly.vy = 0;
-        fly.timer = static_cast<uint8_t>(12 + (Rnd() % 18));
-        return;
-    }
-    fly.mode = 0;
-    fly.vx = ClampSpeed((static_cast<int>(Rnd() % 13) - 6) * 2);
-    fly.vy = ClampSpeed((static_cast<int>(Rnd() % 13) - 6) * 2);
-    if (fly.vx == 0 && fly.vy == 0) {
-        fly.vx = 8;
-    }
-    fly.timer = static_cast<uint8_t>(28 + (Rnd() % 36));
-}
-
-void Plot(int x, int y, uint16_t color) {
-    if (static_cast<unsigned>(x) >= kScreenW || static_cast<unsigned>(y) >= kScreenH) {
-        return;
-    }
-    display_fb()[y * kScreenW + x] = color;
-}
-
-void FillDisc(int cx, int cy, int radius, uint16_t color) {
-    const int r2 = radius * radius;
-    for (int dy = -radius; dy <= radius; ++dy) {
-        for (int dx = -radius; dx <= radius; ++dx) {
-            if (dx * dx + dy * dy <= r2) {
-                Plot(cx + dx, cy + dy, color);
+void Blit(const uint16_t* src) {
+    uint16_t* fb = display_fb();
+    std::memset(fb, 0, static_cast<size_t>(kScreenW * kScreenH) * sizeof(uint16_t));
+    for (int sy = 0; sy < kGrid; ++sy) {
+        const uint16_t* row = src + sy * kGrid;
+        for (int rep = 0; rep < kPix; ++rep) {
+            uint16_t* out = fb + static_cast<size_t>(kOrigin + sy * kPix + rep) * kScreenW + kOrigin;
+            for (int sx = 0; sx < kGrid; ++sx) {
+                const uint16_t color = row[sx];
+                uint16_t* cell = out + sx * kPix;
+                for (int rx = 0; rx < kPix; ++rx) {
+                    cell[rx] = color;
+                }
             }
         }
     }
 }
 
-constexpr uint8_t kHome[kFlies][2] = {
-    {40, 36}, {120, 28}, {196, 48}, {28, 110}, {100, 96}, {180, 120}, {48, 180}, {130, 200}, {200, 176},
+bool Frame(int index, uint16_t* dst) {
+    if (s_store) {
+        const esp_partition_t* part = GifPart();
+        if (part == nullptr || s_writing.load()) {
+            return false;
+        }
+        const size_t off = kHead + static_cast<size_t>(index) * kFrameBytes;
+        return esp_partition_read(part, off, dst, kFrameBytes) == ESP_OK;
+    }
+    if (gif001_end - gif001_start < kBuiltin * kFrameBytes) {
+        return false;
+    }
+    std::memcpy(dst, gif001_start + static_cast<size_t>(index) * kFrameBytes, kFrameBytes);
+    return true;
+}
+
+struct Job {
+    uint8_t* blob;
+    int frames;
+    int delay;
+    SemaphoreHandle_t done;
+    bool ok;
 };
 
-void Init() {
-    for (int i = 0; i < kFlies; ++i) {
-        Fly& fly = s_flies[i];
-        fly.x = static_cast<int16_t>(kHome[i][0] << 4);
-        fly.y = static_cast<int16_t>(kHome[i][1] << 4);
-        fly.phase = Rnd();
-        fly.blink = static_cast<uint8_t>(5 + (i % 4));
-        Retarget(fly);
+void WriteTask(void* arg) {
+    auto* job = static_cast<Job*>(arg);
+    const esp_partition_t* part = GifPart();
+    job->ok = false;
+    if (part != nullptr && part->size >= static_cast<size_t>(kHead + job->frames * kFrameBytes)) {
+        s_writing = true;
+        const uint8_t* pixels = job->blob + 4;
+        const size_t nbytes = static_cast<size_t>(job->frames) * kFrameBytes;
+        const uint32_t crc = esp_rom_crc32_le(0, pixels, nbytes);
+        uint8_t hdr[kHead] = {'G', 'F', '3', '0', static_cast<uint8_t>(job->frames),
+                              static_cast<uint8_t>(job->frames >> 8), static_cast<uint8_t>(job->delay),
+                              static_cast<uint8_t>(job->delay >> 8), static_cast<uint8_t>(crc),
+                              static_cast<uint8_t>(crc >> 8), static_cast<uint8_t>(crc >> 16),
+                              static_cast<uint8_t>(crc >> 24)};
+        if (esp_partition_erase_range(part, 0, part->size) == ESP_OK &&
+            esp_partition_write(part, 0, hdr, sizeof(hdr)) == ESP_OK &&
+            esp_partition_write(part, kHead, pixels, nbytes) == ESP_OK) {
+            s_store_frames = job->frames;
+            s_store_hold = static_cast<float>(job->delay) / 1000.0f;
+            s_store = true;
+            s_frame = 0;
+            s_hold = 0;
+            s_drawn = false;
+            job->ok = true;
+        }
+        s_writing = false;
     }
-    s_ready = true;
-}
-
-void Step() {
-    for (Fly& fly : s_flies) {
-        fly.phase = static_cast<uint8_t>(fly.phase + fly.blink + (fly.mode == 1 ? 2 : 0));
-        if (fly.mode == 0) {
-            fly.x = static_cast<int16_t>(fly.x + fly.vx);
-            fly.y = static_cast<int16_t>(fly.y + fly.vy);
-            if ((fly.timer % 12) == 0) {
-                fly.vx = ClampSpeed(fly.vx + static_cast<int>(Rnd() % 5) - 2);
-                fly.vy = ClampSpeed(fly.vy + static_cast<int>(Rnd() % 5) - 2);
-            }
-        }
-        if (fly.x < (18 << 4)) {
-            fly.x = 18 << 4;
-            fly.vx = static_cast<int16_t>(fly.vx < 0 ? -fly.vx : fly.vx);
-        } else if (fly.x > (220 << 4)) {
-            fly.x = 220 << 4;
-            fly.vx = static_cast<int16_t>(fly.vx > 0 ? -fly.vx : fly.vx);
-        }
-        if (fly.y < (18 << 4)) {
-            fly.y = 18 << 4;
-            fly.vy = static_cast<int16_t>(fly.vy < 0 ? -fly.vy : fly.vy);
-        } else if (fly.y > (220 << 4)) {
-            fly.y = 220 << 4;
-            fly.vy = static_cast<int16_t>(fly.vy > 0 ? -fly.vy : fly.vy);
-        }
-        if (fly.timer > 0) {
-            fly.timer = static_cast<uint8_t>(fly.timer - 1);
-        }
-        if (fly.timer == 0) {
-            Retarget(fly);
-        }
-    }
-}
-
-void DrawFly(const Fly& fly) {
-    const int x = fly.x >> 4;
-    const int y = fly.y >> 4;
-    int dist = fly.phase;
-    if (dist > 128) {
-        dist = 256 - dist;
-    }
-    const bool hot = dist < 40;
-    const int core = hot ? 255 - dist * 4 : 70;
-    const int halo = hot ? 170 - dist * 3 : 36;
-    const int radius = hot ? 8 - dist / 10 : 3;
-    FillDisc(x, y, radius, Rgb565(static_cast<uint8_t>(halo * 2 / 3), static_cast<uint8_t>(halo), static_cast<uint8_t>(halo / 4)));
-    FillDisc(x, y, hot ? 2 : 1, Rgb565(static_cast<uint8_t>(core), static_cast<uint8_t>(core), static_cast<uint8_t>(core / 3)));
-}
-
-void Draw() {
-    for (const Fly& fly : s_flies) {
-        DrawFly(fly);
-    }
+    std::free(job->blob);
+    xSemaphoreGive(job->done);
+    vTaskDelete(nullptr);
 }
 
 }  // namespace
 
-void firefly_frame(float dt_sec) {
-    (void)dt_sec;
-    if (!s_ready) {
-        Init();
+bool firefly_commit_upload(uint8_t* blob, int len) {
+    if (blob == nullptr || len < 4 + kFrameBytes) {
+        std::free(blob);
+        return false;
     }
-    display_copy_bg(true);
-    Step();
-    Draw();
+    const int frames = blob[0] | (blob[1] << 8);
+    int delay = blob[2] | (blob[3] << 8);
+    if (delay < 40) {
+        delay = 40;
+    }
+    if (delay > 400) {
+        delay = 400;
+    }
+    if (frames < 1 || frames > kMaxFrames || len != 4 + frames * kFrameBytes || s_writing.load()) {
+        std::free(blob);
+        return false;
+    }
+    Job job{blob, frames, delay, xSemaphoreCreateBinary(), false};
+    if (job.done == nullptr || xTaskCreate(WriteTask, "gif_wr", 8192, &job, 4, nullptr) != pdPASS) {
+        std::free(blob);
+        if (job.done != nullptr) {
+            vSemaphoreDelete(job.done);
+        }
+        return false;
+    }
+    const bool finished = xSemaphoreTake(job.done, pdMS_TO_TICKS(8000)) == pdTRUE;
+    const bool ok = finished && job.ok;
+    vSemaphoreDelete(job.done);
+    return ok;
+}
+
+void firefly_frame(float dt_sec) {
+    if (!s_probed && !s_writing.load()) {
+        ReadStore();
+        s_probed = true;
+    }
+    if (dt_sec < 0) {
+        dt_sec = 0;
+    }
+    if (dt_sec > 0.1f) {
+        dt_sec = 0.1f;
+    }
+    const int count = s_store ? s_store_frames : kBuiltin;
+    const float hold = s_store ? s_store_hold : kBuiltinHold;
+    s_hold += dt_sec;
+    while (s_hold >= hold) {
+        s_hold -= hold;
+        s_frame = (s_frame + 1) % count;
+        s_drawn = false;
+    }
+    if (s_drawn || s_writing.load()) {
+        return;
+    }
+    static uint16_t pix[kCells];
+    if (s_frame < 0 || s_frame >= count || !Frame(s_frame, pix)) {
+        return;
+    }
+    Blit(pix);
     display_flush_full();
+    s_drawn = true;
 }

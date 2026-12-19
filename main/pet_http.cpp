@@ -2,6 +2,7 @@
 
 #include "bars_scene.hpp"
 #include "count_scene.hpp"
+#include "firefly_scene.hpp"
 #include "flame_scene.hpp"
 #include "flower_scene.hpp"
 #include "mochi_scene.hpp"
@@ -13,6 +14,9 @@
 
 #include <esp_http_server.h>
 #include <esp_log.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <atomic>
 #include <cstdlib>
@@ -43,7 +47,7 @@ const char* SceneLabel(uint8_t scene) {
         case 6:
             return "烟花";
         case 7:
-            return "萤火虫";
+            return "动图";
         case 8:
             return "月相";
         case 9:
@@ -150,7 +154,7 @@ constexpr char kPage[] =
     "#count .pair label{flex:1}"
     ".swatches{display:flex;gap:8px;margin-top:10px}"
     ".swatches button{width:36px;height:36px;margin:0;padding:0;border-radius:50%;border:2px solid #3a3228}"
-    "#count>button.save,#hue>button.save,#bloom button.save,#swing button.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;"
+    "#count>button.save,#hue>button.save,#bloom button.save,#swing button.save,#reel button.save,#reel label.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;text-align:center;box-sizing:border-box;"
     "border-radius:14px;background:#f3e6cf;color:#2a2118}"
     ".poster{margin-top:16px;height:148px;border-radius:14px;background:#000;display:flex;flex-direction:column;"
     "align-items:center;justify-content:center;gap:2px}"
@@ -167,6 +171,8 @@ constexpr char kPage[] =
     "#bloom .choices button.on,#swing .choices button.on{background:#f3e6cf;color:#2a2118}"
     "#bloom .block.off{opacity:.38}"
     "#bloom .block.off .choices button{pointer-events:none}"
+    "#reel_prev{display:block;width:180px;height:180px;margin:16px auto;background:#000;image-rendering:pixelated}"
+    "#reel input[type=file]{display:none}"
     "</style></head><body><main>"
     "<section id=tank hidden><h1>鱼缸</h1><p class=line id=tank_line>……</p>"
     "<button onclick=\"act('feed')\">喂鱼</button>"
@@ -274,11 +280,18 @@ constexpr char kPage[] =
     "</div>"
     "<button type=button class=save id=swing_save>用这个颜色</button>"
     "<small>适中就是现在这版。轨迹颜色马上换，杆和球不变。</small></section>"
+    "<section id=reel hidden><h1>动图</h1>"
+    "<p class=line id=reel_line>选一张 GIF，转成大像素后在屏幕中间循环。</p>"
+    "<canvas id=reel_prev width=180 height=180></canvas>"
+    "<label class=save for=reel_file>选择 GIF</label>"
+    "<input id=reel_file type=file accept='image/gif,.gif'>"
+    "<button type=button class=save id=reel_send disabled>交给板子</button>"
+    "<small>长宽不一就居中裁成正方形，再收成 30×30。最多 12 帧。</small></section>"
     "<section id=other hidden><h1 id=other_name>画面</h1>"
     "<p class=line>这个画面看着就好。要改的时候，短按换到鱼缸、庆祝、照片、篝火、律动或团子。</p></section>"
     "</main><script>"
     "var seen=-1;"
-    "function show(id){['tank','count','photo','hue','mochi','bloom','swing','other'].forEach(function(n){"
+    "function show(id){['tank','count','photo','hue','mochi','bloom','swing','reel','other'].forEach(function(n){"
     "document.getElementById(n).hidden=n!==id})}"
     "function paint(j){"
     "document.body.className=j.scene===15?'photo':'';"
@@ -290,6 +303,7 @@ constexpr char kPage[] =
     "else if(j.scene===15){show('photo')}"
     "else if(j.scene===22){show('bloom')}"
     "else if(j.scene===24){show('swing')}"
+    "else if(j.scene===7){show('reel')}"
     "else if(j.scene===23){show('mochi');"
     "document.getElementById('line').textContent=j.line;"
     "document.getElementById('who').textContent=j.asleep?'在睡觉':(j.company?'你在身边':'自己待着');"
@@ -298,7 +312,9 @@ constexpr char kPage[] =
     "document.getElementById('en_n').textContent=j.energy;"
     "document.getElementById('bd_n').textContent=j.bond}"
     "else{show('other');document.getElementById('other_name').textContent=j.name}}"
-    "function pull(){return fetch('/status').then(function(r){return r.json()}).then(function(j){"
+    "var pulling=false;"
+    "function pull(){if(pulling)return Promise.resolve();pulling=true;"
+    "return fetch('/status').then(function(r){return r.json()}).then(function(j){"
     "if(j.scene===23&&seen!==23)fetch('/wake',{method:'POST'});"
     "var enter=seen!==j.scene;seen=j.scene;paint(j);"
     "if(enter&&(j.scene===13||j.scene===14))cheerFill(j);"
@@ -306,10 +322,10 @@ constexpr char kPage[] =
     "if(enter&&j.scene===22)document.getElementById('bloom_ink').value='#'+(j.petal||'D62A30');"
     "if(j.scene===22)bloomFill(j);"
     "if(enter&&j.scene===24)document.getElementById('swing_ink').value='#'+(j.trail||'8CBEFF');"
-    "if(j.scene===24)swingFill(j)})}"
+    "if(j.scene===24)swingFill(j)}).catch(fail).then(function(){pulling=false})}"
     "function fail(){var w=document.getElementById('who');if(w)w.textContent='没连上'}"
     "function act(n){fetch('/'+n,{method:'POST'}).then(function(){setTimeout(pull,350)}).catch(fail)}"
-    "setInterval(function(){if(seen===23)fetch('/here');pull().catch(fail)},2500);"
+    "setInterval(function(){if(pulling)return;if(seen===23)fetch('/here');pull()},2500);"
     "var phImg=null,phNat={w:0,h:0},phCrop={x:0,y:0,s:0},phDrag=null;"
     "function phSay(t){document.getElementById('photo_line').textContent=t}"
     "function phFit(){var vp=document.getElementById('vp');var cw=vp.clientWidth,ch=vp.clientHeight;"
@@ -489,6 +505,80 @@ constexpr char kPage[] =
     "document.getElementById('swing_save').addEventListener('click',function(){"
     "var color=document.getElementById('swing_ink').value.replace('#','').toUpperCase();"
     "swingSend({color:color},'正在换颜色…')});"
+    "var reelFrames=[],reelDelay=90,reelTimer=0,reelAt=0;"
+    "function reelSay(t){document.getElementById('reel_line').textContent=t}"
+    "function gifLzw(min,data,count){var out=new Uint8Array(count),bit=0;"
+    "function read(n){var v=0,i,bi;for(i=0;i<n;i++){bi=bit>>3;if(bi>=data.length)return -1;"
+    "if(data[bi]&(1<<(bit&7)))v|=1<<i;bit++}return v}"
+    "var clear=1<<min,eoi=clear+1,size=min+1,dict=[],prev=-1,oi=0;"
+    "function reset(){dict=[];var i;for(i=0;i<clear;i++)dict.push([i]);dict.push([]);dict.push([]);size=min+1}"
+    "reset();while(oi<count){var code=read(size);if(code<0||code===eoi)break;if(code===clear){reset();prev=-1;continue}"
+    "var entry;if(code<dict.length)entry=dict[code];else if(code===dict.length&&prev>=0)entry=dict[prev].concat(dict[prev][0]);"
+    "else break;for(var k=0;k<entry.length&&oi<count;k++)out[oi++]=entry[k];"
+    "if(prev>=0&&dict.length<4096){dict.push(dict[prev].concat(entry[0]));if(dict.length===(1<<size)&&size<12)size++}"
+    "prev=code}return out}"
+    "function gifDecode(u8){var p=0,sig=String.fromCharCode(u8[0],u8[1],u8[2],u8[3],u8[4],u8[5]);"
+    "if(sig!=='GIF87a'&&sig!=='GIF89a')throw new Error('不是 GIF');p=6;"
+    "function u16(){return u8[p++]|(u8[p++]<<8)}var sw=u16(),sh=u16(),packed=u8[p++],bg=u8[p++];p++;"
+    "var gct=null;if(packed&128){var n=3*(1<<((packed&7)+1));gct=u8.subarray(p,p+n);p+=n}"
+    "var canvas=new Uint8ClampedArray(sw*sh*4);"
+    "function color(ct,k){if(!ct||k*3+2>=ct.length)return [0,0,0];return [ct[k*3],ct[k*3+1],ct[k*3+2]]}"
+    "function fill(x,y,w,h,rgb){for(var yy=y;yy<y+h;yy++)for(var xx=x;xx<x+w;xx++){"
+    "if(xx<0||yy<0||xx>=sw||yy>=sh)continue;var i=(yy*sw+xx)*4;canvas[i]=rgb[0];canvas[i+1]=rgb[1];canvas[i+2]=rgb[2];canvas[i+3]=255}}"
+    "fill(0,0,sw,sh,color(gct,bg));var frames=[],delay=9,disposal=0,trans=-1;"
+    "var prevDisp=0,prevRect=null,prevCanvas=null,started=false;"
+    "function skip(){while(p<u8.length){var n=u8[p++];if(!n)break;p+=n}}"
+    "while(p<u8.length){var b=u8[p++];if(b===59)break;if(b===33){var label=u8[p++];"
+    "if(label===249){p++;var gp=u8[p++];delay=u16();var ti=u8[p++];trans=gp&1?ti:-1;disposal=(gp>>2)&7;p++}"
+    "else skip();continue}if(b!==44)continue;var ix=u16(),iy=u16(),iw=u16(),ih=u16(),ip=u8[p++],ct=gct;"
+    "if(ip&128){var cn=3*(1<<((ip&7)+1));ct=u8.subarray(p,p+cn);p+=cn}var min=u8[p++],bytes=[];"
+    "while(p<u8.length){var bn=u8[p++];if(!bn)break;for(var bi=0;bi<bn;bi++)bytes.push(u8[p++])}"
+    "var idx=gifLzw(min,Uint8Array.from(bytes),iw*ih),rows=[],o=0,y;"
+    "if(started){if(prevDisp===2&&prevRect)fill(prevRect[0],prevRect[1],prevRect[2],prevRect[3],prevRect[4]);"
+    "else if(prevDisp===3&&prevCanvas)canvas.set(prevCanvas)}"
+    "var saved=disposal===3?canvas.slice():null;"
+    "if(ip&64){for(y=0;y<ih;y+=8)rows[o++]=y;for(y=4;y<ih;y+=8)rows[o++]=y;for(y=2;y<ih;y+=4)rows[o++]=y;"
+    "for(y=1;y<ih;y+=2)rows[o++]=y}else{for(y=0;y<ih;y++)rows[y]=y}"
+    "var matte=trans>=0?[0,0,0]:color(gct,bg);"
+    "for(y=0;y<ih;y++){var dy=iy+rows[y];if(dy<0||dy>=sh)continue;"
+    "for(var x=0;x<iw;x++){var dx=ix+x;if(dx<0||dx>=sw)continue;var kk=idx[y*iw+x],pi=(dy*sw+dx)*4;"
+    "if(kk===trans){if(!started){canvas[pi]=matte[0];canvas[pi+1]=matte[1];canvas[pi+2]=matte[2];canvas[pi+3]=255}continue}"
+    "var rgb=color(ct,kk);canvas[pi]=rgb[0];canvas[pi+1]=rgb[1];canvas[pi+2]=rgb[2];canvas[pi+3]=255}}"
+    "frames.push({rgba:canvas.slice(),w:sw,h:sh,delay:delay});"
+    "prevCanvas=saved;prevDisp=disposal;prevRect=[ix,iy,iw,ih,matte];started=true}"
+    "if(!frames.length)throw new Error('没有画面');return frames}"
+    "function reelSample(canvas){var side=Math.min(canvas.width,canvas.height);"
+    "var c=document.createElement('canvas');c.width=30;c.height=30;var g=c.getContext('2d');"
+    "g.drawImage(canvas,(canvas.width-side)/2,(canvas.height-side)/2,side,side,0,0,30,30);"
+    "return g.getImageData(0,0,30,30)}"
+    "function reelFromRgba(frame){var c=document.createElement('canvas');c.width=frame.w;c.height=frame.h;"
+    "c.getContext('2d').putImageData(new ImageData(frame.rgba,frame.w,frame.h),0,0);return c}"
+    "function reelPick(list){if(list.length<=12)return list;var out=[];"
+    "for(var i=0;i<12;i++)out.push(list[Math.floor(i*list.length/12)]);return out}"
+    "function reelDraw(){var view=document.getElementById('reel_prev'),g=view.getContext('2d');"
+    "g.imageSmoothingEnabled=false;var src=document.createElement('canvas');src.width=30;src.height=30;"
+    "src.getContext('2d').putImageData(reelFrames[reelAt],0,0);g.drawImage(src,0,0,180,180)}"
+    "function reelPlay(){clearInterval(reelTimer);reelAt=0;reelDraw();"
+    "reelTimer=setInterval(function(){reelAt=(reelAt+1)%reelFrames.length;reelDraw()},reelDelay)}"
+    "async function reelLoad(file){var buf=new Uint8Array(await file.arrayBuffer());"
+    "var frames=reelPick(gifDecode(buf)),delay=Math.round((frames[0].delay||9)*10);"
+    "var raw=frames.map(function(f){return reelSample(reelFromRgba(f))});"
+    "if(delay<60)delay=60;if(delay>250)delay=250;reelFrames=raw;reelDelay=delay;reelPlay();"
+    "document.getElementById('reel_send').disabled=false;"
+    "reelSay('共 '+raw.length+' 帧。看过预览再交给板子。')}"
+    "document.getElementById('reel_file').addEventListener('change',function(){"
+    "var f=this.files&&this.files[0];this.value='';if(!f)return;reelSay('正在转成像素…');"
+    "reelLoad(f).catch(function(e){reelSay(e.message||'这张 GIF 打不开')})});"
+    "document.getElementById('reel_send').addEventListener('click',function(){"
+    "var btn=this;if(!reelFrames.length||btn.disabled)return;var n=reelFrames.length;"
+    "var out=new Uint8Array(4+n*1800);out[0]=n&255;out[1]=n>>8;out[2]=reelDelay&255;out[3]=reelDelay>>8;var o=4;"
+    "for(var f=0;f<n;f++){var d=reelFrames[f].data;"
+    "for(var i=0;i<d.length;i+=4){var rgb=((d[i]&248)<<8)|((d[i+1]&252)<<3)|(d[i+2]>>3);"
+    "out[o++]=rgb&255;out[o++]=(rgb>>8)&255}}btn.disabled=true;btn.textContent='发送中…';reelSay('正在交给板子…');"
+    "fetch('/gif',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:out})"
+    ".then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||'没传上');reelSay('换好了，看屏幕。')})})"
+    ".catch(function(e){reelSay(e.message||'没传上')})"
+    ".then(function(){btn.disabled=false;btn.textContent='交给板子'})});"
     "cheerPaint();"
     "pull().catch(fail);"
     "</script></body></html>";
@@ -502,7 +592,25 @@ esp_err_t SendOk(httpd_req_t* req) {
 esp_err_t RootGet(httpd_req_t* req) {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_send(req, kPage, HTTPD_RESP_USE_STRLEN);
+    // 整页一次从 Flash 发出去时，链路稍抖就会卡在响应头之后。
+    // 先拷到内存再按小块送出，并让出 CPU，Wi-Fi 才能把确认收回来。
+    const size_t total = std::strlen(kPage);
+    char chunk[768];
+    size_t off = 0;
+    while (off < total) {
+        size_t n = total - off;
+        if (n > sizeof(chunk)) {
+            n = sizeof(chunk);
+        }
+        std::memcpy(chunk, kPage + off, n);
+        if (httpd_resp_send_chunk(req, chunk, static_cast<ssize_t>(n)) != ESP_OK) {
+            httpd_resp_send_chunk(req, nullptr, 0);
+            return ESP_FAIL;
+        }
+        off += n;
+        vTaskDelay(1);
+    }
+    return httpd_resp_send_chunk(req, nullptr, 0);
 }
 
 esp_err_t HereGet(httpd_req_t* req) {
@@ -840,6 +948,48 @@ esp_err_t FlamePost(httpd_req_t* req) { return InkPost(req, true); }
 
 esp_err_t BarsPost(httpd_req_t* req) { return InkPost(req, false); }
 
+esp_err_t GifPost(httpd_req_t* req) {
+    if (req->content_len < 4 + 30 * 30 * 2 || req->content_len > 4 + 12 * 30 * 30 * 2) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "尺寸不对");
+    }
+    const int len = static_cast<int>(req->content_len);
+    uint8_t* blob = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(len)));
+    if (blob == nullptr) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "内存不够");
+    }
+    int got = 0;
+    int timeouts = 0;
+    while (got < len) {
+        int chunk = len - got;
+        if (chunk > 4096) {
+            chunk = 4096;
+        }
+        const int r = httpd_req_recv(req, reinterpret_cast<char*>(blob + got), chunk);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > 30) {
+                std::free(blob);
+                httpd_resp_set_status(req, "408 Request Timeout");
+                return httpd_resp_sendstr(req, "没传完");
+            }
+            continue;
+        }
+        if (r <= 0) {
+            std::free(blob);
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        timeouts = 0;
+        got += r;
+    }
+    if (!firefly_commit_upload(blob, len)) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "没写上");
+    }
+    return SendOk(req);
+}
+
 esp_err_t PhotoPost(httpd_req_t* req) {
     constexpr int kHeader = 12;
     constexpr int kBytes = 120 * 120 * 2;
@@ -893,10 +1043,11 @@ bool StartServer() {
     }
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
-    config.max_open_sockets = 3;
-    config.max_uri_handlers = 17;
+    config.max_open_sockets = 7;
+    config.send_wait_timeout = 10;
+    config.max_uri_handlers = 18;
     config.lru_purge_enable = true;
-    config.stack_size = 4096;
+    config.stack_size = 6144;
     config.recv_wait_timeout = 15;
     if (httpd_start(&s_server, &config) != ESP_OK) {
         ESP_LOGE(kTag, "页面服务启动失败");
@@ -921,6 +1072,8 @@ bool StartServer() {
         .uri = "/feed", .method = HTTP_POST, .handler = FeedPost, .user_ctx = nullptr};
     const httpd_uri_t photo = {
         .uri = "/photo", .method = HTTP_POST, .handler = PhotoPost, .user_ctx = nullptr};
+    const httpd_uri_t gif = {
+        .uri = "/gif", .method = HTTP_POST, .handler = GifPost, .user_ctx = nullptr};
     const httpd_uri_t count = {
         .uri = "/count", .method = HTTP_POST, .handler = CountPost, .user_ctx = nullptr};
     const httpd_uri_t flame = {
@@ -940,6 +1093,7 @@ bool StartServer() {
     httpd_register_uri_handler(s_server, &night);
     httpd_register_uri_handler(s_server, &feed);
     httpd_register_uri_handler(s_server, &photo);
+    httpd_register_uri_handler(s_server, &gif);
     httpd_register_uri_handler(s_server, &count);
     httpd_register_uri_handler(s_server, &flame);
     httpd_register_uri_handler(s_server, &bars);

@@ -41,6 +41,7 @@ idf_component_register(
         "generated/bg_dim.rgb565"
         "generated/sprites.bin"
         "generated/font.bin"
+        "generated/gif001.bin"
     REQUIRES
         esp_lcd
         esp_driver_spi
