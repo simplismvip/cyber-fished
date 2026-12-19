@@ -105,7 +105,9 @@ void wifi_start() {
     esp_netif_init();
     esp_event_loop_create_default();
     if (!s_sta_netif) {
-        esp_netif_create_default_wifi_sta();
+        if (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") == nullptr) {
+            esp_netif_create_default_wifi_sta();
+        }
         s_sta_netif = true;
     }
 

@@ -45,7 +45,7 @@ void WaitFlush() {
     }
 }
 
-void FlushSpan(int y0, int y1) {
+void FlushSpan(int y0, int y1, bool direct) {
     if (y0 < 0) {
         y0 = 0;
     }
@@ -56,8 +56,10 @@ void FlushSpan(int y0, int y1) {
         return;
     }
 #if BOARD_LCD_ROTATE_CCW
-    y0 = 0;
-    y1 = kScreenH;
+    if (!direct) {
+        y0 = 0;
+        y1 = kScreenH;
+    }
 #endif
     // 统一走 DMA 条带：帧缓冲可放在非 DMA 的 internal/retention，HTTPS 后 DMA 区不够 115KB。
     static uint16_t* strip = nullptr;
@@ -72,6 +74,24 @@ void FlushSpan(int y0, int y1) {
     }
     for (int y = y0; y < y1; y += kRows) {
         const int n = (y + kRows > y1) ? (y1 - y) : kRows;
+        if (direct) {
+            // 面板开了左右镜像。直接看屏幕时先左右对调，字才是正的。
+            for (int row = 0; row < n; ++row) {
+                const uint16_t* src = s_fb + (y + row) * kScreenW;
+                for (int x = 0; x < kScreenW; ++x) {
+#if BOARD_LCD_MIRROR_X
+                    const uint16_t c = src[kScreenW - 1 - x];
+#else
+                    const uint16_t c = src[x];
+#endif
+#if BOARD_LCD_LITTLE_ENDIAN
+                    strip[row * kScreenW + x] = c;
+#else
+                    strip[row * kScreenW + x] = static_cast<uint16_t>((c >> 8) | (c << 8));
+#endif
+                }
+            }
+        } else {
 #if BOARD_LCD_ROTATE_CCW
         // 逆时针 90°：屏幕上的 (x, y) 来自画面里的 (宽-1-y, x)。
         // 局部脏矩形转完会变成另一条边，所以每次都按整屏送出。
@@ -98,6 +118,7 @@ void FlushSpan(int y0, int y1) {
         }
 #endif
 #endif
+        }
         esp_lcd_panel_draw_bitmap(s_panel, 0, y, kScreenW, y + n, strip);
         WaitFlush();
     }
@@ -250,11 +271,13 @@ void display_flush_dirty() {
         return;
     }
 #if BOARD_LCD_ROTATE_CCW
-    FlushSpan(0, kScreenH);
+    FlushSpan(0, kScreenH, false);
 #else
-    FlushSpan(s_dirty_y0, s_dirty_y1);
+    FlushSpan(s_dirty_y0, s_dirty_y1, false);
 #endif
     display_dirty_reset();
 }
 
-void display_flush_full() { FlushSpan(0, kScreenH); }
+void display_flush_full() { FlushSpan(0, kScreenH, false); }
+
+void display_flush_direct() { FlushSpan(0, kScreenH, true); }

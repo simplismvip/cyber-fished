@@ -13,17 +13,27 @@
 #include <esp_timer.h>
 #include <esp_wifi.h>
 
+#include <cctype>
+#include <cstdio>
 #include <cstring>
 
 namespace {
 
 constexpr const char* kTag = "wifi_prov";
+constexpr int kScanMax = 24;
+constexpr size_t kPageCap = 6144;
 
 ProvState s_state = ProvState::Idle;
 char s_ap_ssid[32] = {};
 httpd_handle_t s_server = nullptr;
 esp_timer_handle_t s_reboot_timer = nullptr;
 bool s_ap_netif = false;
+char s_page[kPageCap];
+
+struct ApItem {
+    char ssid[33];
+    int8_t rssi;
+};
 
 bool EnsureNetifAndEvents() {
     esp_err_t err = esp_netif_init();
@@ -124,6 +134,137 @@ void RebootTimerCb(void*) {
     esp_restart();
 }
 
+void Append(char* dst, size_t cap, size_t* n, const char* s) {
+    if (dst == nullptr || n == nullptr || s == nullptr || cap == 0) {
+        return;
+    }
+    while (*s != '\0' && *n + 1 < cap) {
+        dst[(*n)++] = *s++;
+    }
+    dst[*n] = '\0';
+}
+
+void AppendEscaped(char* dst, size_t cap, size_t* n, const char* s) {
+    if (s == nullptr) {
+        return;
+    }
+    for (; *s != '\0'; ++s) {
+        const char* rep = nullptr;
+        switch (*s) {
+            case '&':
+                rep = "&amp;";
+                break;
+            case '<':
+                rep = "&lt;";
+                break;
+            case '>':
+                rep = "&gt;";
+                break;
+            case '"':
+                rep = "&quot;";
+                break;
+            case '\'':
+                rep = "&#39;";
+                break;
+            default:
+                break;
+        }
+        if (rep != nullptr) {
+            Append(dst, cap, n, rep);
+        } else if (*n + 1 < cap) {
+            dst[(*n)++] = *s;
+            dst[*n] = '\0';
+        }
+    }
+}
+
+bool NameLooks5G(const char* ssid) {
+    if (ssid == nullptr || ssid[0] == '\0') {
+        return false;
+    }
+    char low[33] = {};
+    size_t n = 0;
+    for (; ssid[n] != '\0' && n + 1 < sizeof(low); ++n) {
+        low[n] = static_cast<char>(std::tolower(static_cast<unsigned char>(ssid[n])));
+    }
+    low[n] = '\0';
+    if (std::strstr(low, "5ghz") != nullptr || std::strstr(low, "5.8g") != nullptr ||
+        std::strstr(low, "5g-") != nullptr || std::strstr(low, "-5g") != nullptr ||
+        std::strstr(low, "_5g") != nullptr || std::strstr(low, "5g_") != nullptr) {
+        return true;
+    }
+    return n >= 2 && low[n - 2] == '5' && low[n - 1] == 'g';
+}
+
+bool Channel24G(uint8_t channel) {
+    return channel >= 1 && channel <= 14;
+}
+
+int ScanAps(ApItem* out, int max) {
+    if (out == nullptr || max <= 0) {
+        return 0;
+    }
+    wifi_scan_config_t cfg = {};
+    cfg.show_hidden = false;
+    cfg.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    if (esp_wifi_scan_start(&cfg, true) != ESP_OK) {
+        ESP_LOGW(kTag, "scan failed");
+        return 0;
+    }
+    uint16_t found = 0;
+    if (esp_wifi_scan_get_ap_num(&found) != ESP_OK || found == 0) {
+        return 0;
+    }
+    if (found > 40) {
+        found = 40;
+    }
+    static wifi_ap_record_t recs[40];
+    std::memset(recs, 0, sizeof(recs));
+    uint16_t got = found;
+    if (esp_wifi_scan_get_ap_records(&got, recs) != ESP_OK) {
+        return 0;
+    }
+    int n = 0;
+    for (uint16_t i = 0; i < got; ++i) {
+        const char* ssid = reinterpret_cast<const char*>(recs[i].ssid);
+        if (ssid[0] == '\0' || !Channel24G(recs[i].primary) || NameLooks5G(ssid)) {
+            continue;
+        }
+        if (std::strcmp(ssid, s_ap_ssid) == 0) {
+            continue;
+        }
+        int exist = -1;
+        for (int j = 0; j < n; ++j) {
+            if (std::strcmp(out[j].ssid, ssid) == 0) {
+                exist = j;
+                break;
+            }
+        }
+        if (exist >= 0) {
+            if (recs[i].rssi > out[exist].rssi) {
+                out[exist].rssi = recs[i].rssi;
+            }
+            continue;
+        }
+        if (n >= max) {
+            continue;
+        }
+        std::snprintf(out[n].ssid, sizeof(out[n].ssid), "%s", ssid);
+        out[n].rssi = recs[i].rssi;
+        ++n;
+    }
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            if (out[j].rssi > out[i].rssi) {
+                const ApItem tmp = out[i];
+                out[i] = out[j];
+                out[j] = tmp;
+            }
+        }
+    }
+    return n;
+}
+
 void ScheduleReboot() {
     if (s_reboot_timer) {
         esp_timer_stop(s_reboot_timer);
@@ -145,22 +286,52 @@ void ScheduleReboot() {
 }
 
 esp_err_t RootGet(httpd_req_t* req) {
-    static constexpr char kHtml[] =
-        "<!DOCTYPE html><html><head><meta charset=utf-8><title>配网</title></head>"
-        "<body><h3>Wi-Fi 配网</h3>"
-        "<form method=POST action=/save>"
-        "SSID:<br><input name=ssid><br>"
-        "密码:<br><input name=pass type=password><br>"
-        "<button type=submit>保存</button>"
-        "</form></body></html>";
+    ApItem aps[kScanMax] = {};
+    const int n = ScanAps(aps, kScanMax);
+    size_t len = 0;
+    s_page[0] = '\0';
+    Append(s_page, kPageCap, &len,
+           "<!DOCTYPE html><html><head><meta charset=utf-8>"
+           "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
+           "<title>配网</title>"
+           "<style>body{font-family:sans-serif;max-width:28rem;margin:24px auto;padding:0 16px;"
+           "line-height:1.55;color:#222}h3{margin:0 0 8px}p,li{color:#444}"
+           "label{display:block;margin-top:14px}select,input,button{width:100%;box-sizing:border-box;"
+           "margin-top:6px;padding:10px;font-size:16px}button{margin-top:16px}</style></head><body>"
+           "<h3>Wi-Fi 配网</h3>"
+           "<p>请选择 2.4G 网络，填密码后保存。板子不支持 5G。</p>"
+           "<form method=POST action=/save>"
+           "<label>Wi-Fi 账号<select name=ssid>");
+    if (n <= 0) {
+        Append(s_page, kPageCap, &len, "<option value=\"\">没有扫到可用网络</option>");
+    } else {
+        Append(s_page, kPageCap, &len, "<option value=\"\">请选择 Wi-Fi</option>");
+        for (int i = 0; i < n; ++i) {
+            Append(s_page, kPageCap, &len, "<option value=\"");
+            AppendEscaped(s_page, kPageCap, &len, aps[i].ssid);
+            Append(s_page, kPageCap, &len, "\">");
+            AppendEscaped(s_page, kPageCap, &len, aps[i].ssid);
+            Append(s_page, kPageCap, &len, "</option>");
+        }
+    }
+    Append(s_page, kPageCap, &len,
+           "</select></label>"
+           "<label>密码<input name=pass type=password maxlength=64></label>"
+           "<button type=submit>保存</button></form>"
+           "<p><a href=/>重新扫描</a></p>"
+           "<h3>怎么用</h3><ol>"
+           "<li>保存后板子会连接Wi-Fi然后重启。</li>"
+           "<li>短按 BOOT 切换画面，长按 BOOT重新配网。</li>"
+           "<li><b>手机和板子连上同一网络</b>，在浏览器输入屏幕上的 IP地址进入配置页面。</li>"
+           "</ol></body></html>");
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    return httpd_resp_send(req, kHtml, HTTPD_RESP_USE_STRLEN);
+    return httpd_resp_send(req, s_page, HTTPD_RESP_USE_STRLEN);
 }
 
 esp_err_t SavePost(httpd_req_t* req) {
     s_state = ProvState::Saving;
 
-    char body[256] = {};
+    char body[384] = {};
     int total = 0;
     while (total < static_cast<int>(sizeof(body) - 1)) {
         const int r = httpd_req_recv(req, body + total, sizeof(body) - 1 - total);
@@ -208,6 +379,7 @@ bool StartHttpServer() {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = 80;
     config.lru_purge_enable = true;
+    config.stack_size = 8192;
 
     if (httpd_start(&s_server, &config) != ESP_OK) {
         ESP_LOGE(kTag, "httpd_start failed");
@@ -267,6 +439,14 @@ bool wifi_provision_start() {
         }
         s_ap_netif = true;
     }
+    if (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") == nullptr) {
+        // 扫附近网络需要 STA。热点继续开着，手机还能停在配网页上。
+        if (esp_netif_create_default_wifi_sta() == nullptr) {
+            ESP_LOGE(kTag, "create sta netif failed");
+            RollbackToSta();
+            return false;
+        }
+    }
 
     if (!EnsureWifiInit()) {
         RollbackToSta();
@@ -284,7 +464,7 @@ bool wifi_provision_start() {
     ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
     ap_cfg.ap.pmf_cfg.required = false;
 
-    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_AP);
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
     if (err != ESP_OK) {
         ESP_LOGE(kTag, "set_mode: %s", esp_err_to_name(err));
         RollbackToSta();

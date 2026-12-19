@@ -19,3 +19,5 @@ void display_dirty_reset();
 void display_dirty_add(int y, int h);
 void display_flush_dirty();
 void display_flush_full();
+// 给直接看屏幕的画面用：不做棱镜预旋转，并抵消面板的左右镜像。
+void display_flush_direct();

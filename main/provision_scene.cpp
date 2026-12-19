@@ -15,6 +15,48 @@ void Center(int y, const char* text, int size, uint16_t color) {
     font_draw((kScreenW - w) / 2, y, text, size, color);
 }
 
+bool InsideRound(int px, int py, int x, int y, int w, int h, int r) {
+    if (px < x || py < y || px >= x + w || py >= y + h) {
+        return false;
+    }
+    const int cx = px < x + r ? x + r : (px >= x + w - r ? x + w - 1 - r : px);
+    const int cy = py < y + r ? y + r : (py >= y + h - r ? y + h - 1 - r : py);
+    const int dx = px - cx;
+    const int dy = py - cy;
+    return dx * dx + dy * dy <= r * r;
+}
+
+void RoundBadge(int x, int y, int w, int h, int r, uint16_t fill, uint16_t border) {
+    uint16_t* fb = display_fb();
+    for (int py = y; py < y + h; ++py) {
+        if (static_cast<unsigned>(py) >= kScreenH) {
+            continue;
+        }
+        for (int px = x; px < x + w; ++px) {
+            if (static_cast<unsigned>(px) >= kScreenW || !InsideRound(px, py, x, y, w, h, r)) {
+                continue;
+            }
+            const bool edge = !InsideRound(px - 2, py, x, y, w, h, r) ||
+                              !InsideRound(px + 2, py, x, y, w, h, r) ||
+                              !InsideRound(px, py - 2, x, y, w, h, r) ||
+                              !InsideRound(px, py + 2, x, y, w, h, r);
+            fb[py * kScreenW + px] = edge ? border : fill;
+        }
+    }
+}
+
+void Emphasize(int y, const char* text) {
+    const int tw = font_measure(text, 0);
+    const int th = font_line_height(text, 0);
+    constexpr int kPadX = 16;
+    constexpr int kPadY = 10;
+    const int w = tw + kPadX * 2;
+    const int h = th + kPadY * 2;
+    const int x = (kScreenW - w) / 2;
+    RoundBadge(x, y, w, h, 14, Rgb565(243, 230, 207), Rgb565(232, 160, 48));
+    font_draw(x + kPadX, y + kPadY, text, 0, Rgb565(42, 33, 24));
+}
+
 }  // namespace
 
 void provision_frame(bool entered) {
@@ -53,7 +95,7 @@ void provision_frame(bool entered) {
         const int ip_size = font_measure(ip, 1) <= 216 ? 1 : 0;
         Center(40, "浏览器打开", 0, label);
         Center(78, ip, ip_size, white);
-        Center(132, "连同一 Wi-Fi", 0, label);
+        Emphasize(122, "连同一 Wi-Fi");
         Center(180, "长按重新配网", 0, label);
     } else {
         Center(48, "配网", 2, white);
@@ -61,7 +103,7 @@ void provision_frame(bool entered) {
         Center(176, "长按开始配网", 0, label);
     }
 
-    display_flush_full();
+    display_flush_direct();
 }
 
 bool provision_handle_short() {
