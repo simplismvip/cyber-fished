@@ -1,13 +1,10 @@
 #include "firefly_scene.hpp"
 
 #include "display.hpp"
+#include "gif_header.hpp"
 
+#include <esp_log.h>
 #include <esp_partition.h>
-#include <esp_rom_crc.h>
-
-#include <freertos/FreeRTOS.h>
-#include <freertos/semphr.h>
-#include <freertos/task.h>
 
 #include <atomic>
 #include <cstddef>
@@ -16,13 +13,13 @@
 
 namespace {
 
-constexpr int kGrid = 30;
+constexpr const char* kTag = "gif";
+constexpr int kGrid = kGifGrid;
 constexpr int kPix = 6;
 constexpr int kOrigin = (kScreenW - kGrid * kPix) / 2;
 constexpr int kCells = kGrid * kGrid;
-constexpr int kFrameBytes = kCells * 2;
-constexpr int kMaxFrames = 12;
-constexpr int kHead = 12;
+constexpr int kFrameBytes = kGifFrameBytes;
+constexpr int kHead = kGifHeader;
 constexpr int kBuiltin = 8;
 constexpr float kBuiltinHold = 0.09f;
 
@@ -37,6 +34,10 @@ bool s_store = false;
 int s_store_frames = 0;
 float s_store_hold = kBuiltinHold;
 std::atomic<bool> s_writing{false};
+int s_store_delay = 90;
+uint32_t s_store_crc = 0;
+size_t s_store_got = 0;
+size_t s_store_need = 0;
 
 const esp_partition_t* GifPart() {
     return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "gif");
@@ -49,16 +50,11 @@ bool ReadStore() {
         return false;
     }
     uint8_t hdr[kHead];
-    if (esp_partition_read(part, 0, hdr, sizeof(hdr)) != ESP_OK || std::memcmp(hdr, "GF30", 4) != 0) {
+    if (esp_partition_read(part, 0, hdr, sizeof(hdr)) != ESP_OK || !GifHeaderOk(hdr)) {
         return false;
     }
     const int frames = hdr[4] | (hdr[5] << 8);
     const int delay = hdr[6] | (hdr[7] << 8);
-    const uint32_t crc = static_cast<uint32_t>(hdr[8]) | (static_cast<uint32_t>(hdr[9]) << 8) |
-                         (static_cast<uint32_t>(hdr[10]) << 16) | (static_cast<uint32_t>(hdr[11]) << 24);
-    if (frames < 1 || frames > kMaxFrames || delay < 40 || delay > 400) {
-        return false;
-    }
     uint32_t got = 0;
     uint8_t buf[256];
     size_t left = static_cast<size_t>(frames) * kFrameBytes;
@@ -68,11 +64,11 @@ bool ReadStore() {
         if (esp_partition_read(part, off, buf, n) != ESP_OK) {
             return false;
         }
-        got = esp_rom_crc32_le(got, buf, n);
+        got = GifCrc32(got, buf, n);
         off += n;
         left -= n;
     }
-    if (got != crc) {
+    if (got != GifHeaderCrc(hdr)) {
         return false;
     }
     s_store_frames = frames;
@@ -115,77 +111,88 @@ bool Frame(int index, uint16_t* dst) {
     return true;
 }
 
-struct Job {
-    uint8_t* blob;
-    int frames;
-    int delay;
-    SemaphoreHandle_t done;
-    bool ok;
-};
-
-void WriteTask(void* arg) {
-    auto* job = static_cast<Job*>(arg);
-    const esp_partition_t* part = GifPart();
-    job->ok = false;
-    if (part != nullptr && part->size >= static_cast<size_t>(kHead + job->frames * kFrameBytes)) {
-        s_writing = true;
-        const uint8_t* pixels = job->blob + 4;
-        const size_t nbytes = static_cast<size_t>(job->frames) * kFrameBytes;
-        const uint32_t crc = esp_rom_crc32_le(0, pixels, nbytes);
-        uint8_t hdr[kHead] = {'G', 'F', '3', '0', static_cast<uint8_t>(job->frames),
-                              static_cast<uint8_t>(job->frames >> 8), static_cast<uint8_t>(job->delay),
-                              static_cast<uint8_t>(job->delay >> 8), static_cast<uint8_t>(crc),
-                              static_cast<uint8_t>(crc >> 8), static_cast<uint8_t>(crc >> 16),
-                              static_cast<uint8_t>(crc >> 24)};
-        if (esp_partition_erase_range(part, 0, part->size) == ESP_OK &&
-            esp_partition_write(part, 0, hdr, sizeof(hdr)) == ESP_OK &&
-            esp_partition_write(part, kHead, pixels, nbytes) == ESP_OK) {
-            s_store_frames = job->frames;
-            s_store_hold = static_cast<float>(job->delay) / 1000.0f;
-            s_store = true;
-            s_frame = 0;
-            s_hold = 0;
-            s_drawn = false;
-            job->ok = true;
-        }
-        s_writing = false;
-    }
-    std::free(job->blob);
-    xSemaphoreGive(job->done);
-    vTaskDelete(nullptr);
-}
-
 }  // namespace
 
-bool firefly_commit_upload(uint8_t* blob, int len) {
-    if (blob == nullptr || len < 4 + kFrameBytes) {
-        std::free(blob);
+bool firefly_store_begin(int frames, int delay) {
+    delay = GifDelayMs(delay);
+    if (!GifFramesOk(frames) || s_writing.load()) {
         return false;
     }
-    const int frames = blob[0] | (blob[1] << 8);
-    int delay = blob[2] | (blob[3] << 8);
-    if (delay < 40) {
-        delay = 40;
-    }
-    if (delay > 400) {
-        delay = 400;
-    }
-    if (frames < 1 || frames > kMaxFrames || len != 4 + frames * kFrameBytes || s_writing.load()) {
-        std::free(blob);
+    const esp_partition_t* part = GifPart();
+    if (part == nullptr || part->size < static_cast<size_t>(kHead + frames * kFrameBytes)) {
+        ESP_LOGE(kTag, "无动图分区");
         return false;
     }
-    Job job{blob, frames, delay, xSemaphoreCreateBinary(), false};
-    if (job.done == nullptr || xTaskCreate(WriteTask, "gif_wr", 8192, &job, 4, nullptr) != pdPASS) {
-        std::free(blob);
-        if (job.done != nullptr) {
-            vSemaphoreDelete(job.done);
-        }
+    s_writing = true;
+    s_store = false;
+    s_store_frames = frames;
+    s_store_delay = delay;
+    s_store_crc = 0;
+    s_store_got = 0;
+    s_store_need = static_cast<size_t>(frames) * kFrameBytes;
+    s_drawn = false;
+    const esp_err_t err = esp_partition_erase_range(part, 0, part->size);
+    if (err != ESP_OK) {
+        s_writing = false;
+        ESP_LOGE(kTag, "擦除动图失败 %s", esp_err_to_name(err));
         return false;
     }
-    const bool finished = xSemaphoreTake(job.done, pdMS_TO_TICKS(8000)) == pdTRUE;
-    const bool ok = finished && job.ok;
-    vSemaphoreDelete(job.done);
-    return ok;
+    return true;
+}
+
+bool firefly_store_write(size_t offset, const uint8_t* data, size_t len) {
+    if (!s_writing.load() || data == nullptr || offset != s_store_got || offset + len > s_store_need) {
+        return false;
+    }
+    const esp_partition_t* part = GifPart();
+    if (part == nullptr) {
+        return false;
+    }
+    const esp_err_t err = esp_partition_write(part, kHead + offset, data, len);
+    if (err != ESP_OK) {
+        ESP_LOGE(kTag, "写入动图失败 %s", esp_err_to_name(err));
+        return false;
+    }
+    s_store_crc = GifCrc32(s_store_crc, data, len);
+    s_store_got += len;
+    return true;
+}
+
+bool firefly_store_finish() {
+    if (!s_writing.load() || s_store_got != s_store_need) {
+        return false;
+    }
+    const esp_partition_t* part = GifPart();
+    uint8_t hdr[kHead];
+    GifFillHeaderCrc(hdr, s_store_frames, s_store_delay, s_store_crc);
+    const esp_err_t err = part == nullptr ? ESP_ERR_NOT_FOUND : esp_partition_write(part, 0, hdr, kHead);
+    s_writing = false;
+    s_drawn = false;
+    s_frame = 0;
+    s_hold = 0;
+    s_probed = true;
+    if (err != ESP_OK) {
+        s_store = false;
+        ESP_LOGE(kTag, "写入动图失败 %s", esp_err_to_name(err));
+        return false;
+    }
+    s_store_hold = static_cast<float>(s_store_delay) / 1000.0f;
+    s_store = true;
+    ESP_LOGI(kTag, "动图已写入闪存");
+    return true;
+}
+
+void firefly_store_abort() {
+    if (!s_writing.load()) {
+        return;
+    }
+    s_writing = false;
+    s_store = false;
+    s_drawn = false;
+    s_store_crc = 0;
+    s_store_got = 0;
+    s_store_need = 0;
+    s_probed = true;
 }
 
 void firefly_frame(float dt_sec) {

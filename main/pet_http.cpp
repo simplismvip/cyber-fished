@@ -3,6 +3,7 @@
 #include "bars_scene.hpp"
 #include "count_scene.hpp"
 #include "firefly_scene.hpp"
+#include "gif_header.hpp"
 #include "flame_scene.hpp"
 #include "flower_scene.hpp"
 #include "mochi_scene.hpp"
@@ -1011,41 +1012,73 @@ esp_err_t FlamePost(httpd_req_t* req) { return InkPost(req, true); }
 esp_err_t BarsPost(httpd_req_t* req) { return InkPost(req, false); }
 
 esp_err_t GifPost(httpd_req_t* req) {
-    if (req->content_len < 4 + 30 * 30 * 2 || req->content_len > 4 + 12 * 30 * 30 * 2) {
+    if (req->content_len < static_cast<size_t>(GifUploadBytes(1)) ||
+        req->content_len > static_cast<size_t>(GifUploadBytes(kGifMaxFrames))) {
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "尺寸不对");
     }
-    const int len = static_cast<int>(req->content_len);
-    uint8_t* blob = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(len)));
-    if (blob == nullptr) {
-        httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "内存不够");
-    }
+    uint8_t head[4] = {};
     int got = 0;
     int timeouts = 0;
-    while (got < len) {
-        int chunk = len - got;
-        if (chunk > 4096) {
-            chunk = 4096;
-        }
-        const int r = httpd_req_recv(req, reinterpret_cast<char*>(blob + got), chunk);
+    while (got < 4) {
+        const int r = httpd_req_recv(req, reinterpret_cast<char*>(head + got), 4 - got);
         if (r == HTTPD_SOCK_ERR_TIMEOUT) {
             if (++timeouts > 30) {
-                std::free(blob);
                 httpd_resp_set_status(req, "408 Request Timeout");
                 return httpd_resp_sendstr(req, "没传完");
             }
             continue;
         }
         if (r <= 0) {
-            std::free(blob);
             httpd_resp_set_status(req, "400 Bad Request");
             return httpd_resp_sendstr(req, "没传完");
         }
         timeouts = 0;
         got += r;
     }
-    if (!firefly_commit_upload(blob, len)) {
+    const int frames = head[0] | (head[1] << 8);
+    const int delay = head[2] | (head[3] << 8);
+    if (!GifFramesOk(frames) || req->content_len != static_cast<size_t>(GifUploadBytes(frames))) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "尺寸不对");
+    }
+    if (!firefly_store_begin(frames, delay)) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "没写上");
+    }
+    uint8_t chunk[1024];
+    const int need = frames * kGifFrameBytes;
+    got = 0;
+    timeouts = 0;
+    while (got < need) {
+        int want = need - got;
+        if (want > static_cast<int>(sizeof(chunk))) {
+            want = static_cast<int>(sizeof(chunk));
+        }
+        const int r = httpd_req_recv(req, reinterpret_cast<char*>(chunk), want);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > 30) {
+                firefly_store_abort();
+                httpd_resp_set_status(req, "408 Request Timeout");
+                return httpd_resp_sendstr(req, "没传完");
+            }
+            continue;
+        }
+        if (r <= 0) {
+            firefly_store_abort();
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        timeouts = 0;
+        if (!firefly_store_write(static_cast<size_t>(got), chunk, static_cast<size_t>(r))) {
+            firefly_store_abort();
+            httpd_resp_set_status(req, "409 Conflict");
+            return httpd_resp_sendstr(req, "没写上");
+        }
+        got += r;
+    }
+    if (!firefly_store_finish()) {
+        firefly_store_abort();
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_sendstr(req, "没写上");
     }
