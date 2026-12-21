@@ -12,7 +12,6 @@ bool s_level_on = false;
 int64_t s_next_toggle_us = 0;
 
 constexpr int64_t kProvisionHalfUs = 500000;  // 1Hz 占空 50%
-constexpr int64_t kPhotoHalfUs = 120000;      // ~4Hz
 
 void ApplyRaw(bool on) {
     const int level = on ? BOARD_LED_ACTIVE_LEVEL : (1 - BOARD_LED_ACTIVE_LEVEL);
@@ -23,8 +22,6 @@ int64_t HalfPeriodUs(LedPattern p) {
     switch (p) {
         case LedPattern::Provision:
             return kProvisionHalfUs;
-        case LedPattern::Photo:
-            return kPhotoHalfUs;
         case LedPattern::Off:
         default:
             return 0;

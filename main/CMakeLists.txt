@@ -54,7 +54,6 @@ idf_component_register(
         esp_netif
         esp_event
         lwip
-        esp_http_client
         esp_http_server
         mbedtls
 )

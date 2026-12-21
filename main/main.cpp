@@ -225,15 +225,10 @@ extern "C" void app_main(void) {
 
         aht20_poll();
         pet_http_poll();
-        if (scene != kPhoto && photo_waiting()) {
-            photo_cancel();
-        }
         {
             const ProvState prov = wifi_provision_state();
-            if (scene == kPhoto && photo_waiting()) {
-                status_led_set(LedPattern::Photo);
-            } else if (prov == ProvState::Portal || prov == ProvState::Saving ||
-                       prov == ProvState::Rebooting) {
+            if (prov == ProvState::Portal || prov == ProvState::Saving ||
+                prov == ProvState::Rebooting) {
                 status_led_set(LedPattern::Provision);
             } else {
                 status_led_set(LedPattern::Off);
@@ -253,13 +248,6 @@ extern "C" void app_main(void) {
                      gpio_get_level(static_cast<gpio_num_t>(BOARD_BOOT_GPIO)));
         }
         if (ev == ButtonEvent::Short) {
-            // 传图等待中短按 = 取消本次等待。按键必须在这里吞掉，
-            // 否则会继续往下走到场景切换，用户按「取消」却被踢到下一个场景。
-            const bool consumed = scene == kPhoto && photo_waiting();
-            if (consumed) {
-                photo_cancel();
-                ESP_LOGI(kTag, "photo wait cancelled");
-            }
 #if SCENE_BENCH
             if (fps_frames > 0) {
                 const float secs =
@@ -281,9 +269,7 @@ extern "C" void app_main(void) {
             entered = true;
             ESP_LOGI(kTag, "scene %s", SceneName(scene));
 #else
-            if (consumed) {
-                entered = true;
-            } else if (scene == kProvision && provision_handle_short()) {
+            if (scene == kProvision && provision_handle_short()) {
                 entered = true;
             } else {
                 scene = NextScene(scene);
@@ -294,8 +280,6 @@ extern "C" void app_main(void) {
 #endif
         } else if (ev == ButtonEvent::Long && scene == 0) {
             tank_feed();
-        } else if (ev == ButtonEvent::Long && scene == kPhoto) {
-            photo_begin_wait();
         } else if (ev == ButtonEvent::Long && scene == kProvision) {
             provision_handle_long();
             entered = true;
