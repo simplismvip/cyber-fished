@@ -12,7 +12,8 @@
  *
  * 调色板分区：0-15 夜空 / 16-31 暖光 / 32-47 木柴 / 48-55 星 / 56-255 火焰
  *
- * 热场 26KB 只在火苗场景里申请。调色板、暖光、随机和木柴是固定表，放在闪存里。
+ * 热场只在火苗场景里申请，拆成几段小块，避免一次要一整块 26KB。
+ * 调色板、暖光、随机和木柴是固定表，放在闪存里。
  * 颜色直接写进已有的 RGB565 帧缓冲，不再另留整屏索引。
  */
 #include <stdlib.h>
@@ -37,8 +38,20 @@
 #define GLO_S    6
 
 /* ------------------------------------------------------------ 状态 */
-static uint8_t *s_field;
+#define kBands   4
+#define kBandRows (FH / kBands)
+static uint8_t *s_band[kBands];
 static uint32_t s_seed = 1;
+
+static uint8_t *FieldRow(int y)
+{
+    return s_band[y / kBandRows] + (y % kBandRows) * FW;
+}
+
+static int FieldReady(void)
+{
+    return s_band[0] != NULL;
+}
 
 typedef struct {
     int32_t x, y;      /* Q8 屏幕坐标 */
@@ -217,20 +230,24 @@ static void reset_sparks(void)
 
 int cf_acquire(void)
 {
+    int i;
     if (!s_spark) {
         s_spark = (spark_t *)malloc(sizeof(spark_t) * SPK_MAX);
         if (!s_spark) {
             return 0;
         }
     }
-    if (s_field) {
+    if (FieldReady()) {
         return 1;
     }
-    s_field = (uint8_t *)malloc(FW * FH);
-    if (!s_field) {
-        return 0;
+    for (i = 0; i < kBands; i++) {
+        s_band[i] = (uint8_t *)malloc((size_t)kBandRows * FW);
+        if (!s_band[i]) {
+            cf_release();
+            return 0;
+        }
+        memset(s_band[i], 0, (size_t)kBandRows * FW);
     }
-    memset(s_field, 0, FW * FH);
     s_seed = 1;
     reset_sparks();
     return 1;
@@ -238,8 +255,11 @@ int cf_acquire(void)
 
 void cf_release(void)
 {
-    free(s_field);
-    s_field = NULL;
+    int i;
+    for (i = 0; i < kBands; i++) {
+        free(s_band[i]);
+        s_band[i] = NULL;
+    }
     free(s_spark);
     s_spark = NULL;
 }
@@ -247,7 +267,7 @@ void cf_release(void)
 /* ------------------------------------------------------------ 热场推进 */
 void cf_step(uint32_t t, const cf_cfg_t *c)
 {
-    if (!s_field) {
+    if (!FieldReady()) {
         return;
     }
     /* 整体亮度闪动 224..256 */
@@ -264,7 +284,6 @@ void cf_step(uint32_t t, const cf_cfg_t *c)
 
     /* 火源：最底一行 */
     {
-        const int rowB = (FH - 1) * FW;
         for (x = 0; x < FW; x++) {
             const int dx = x - cx, ad = dx < 0 ? -dx : dx;
             if (ad < cw) {
@@ -275,9 +294,9 @@ void cf_step(uint32_t t, const cf_cfg_t *c)
                 int h = (((e * w) >> 8) * c->heat) >> 8;
                 h += (int)(cf_rand((uint32_t)x * 3u + t * 11u) & 31) - 12;
                 h = (h * fl) >> 8;
-                s_field[rowB + x] = (uint8_t)(h < 0 ? 0 : (h > 255 ? 255 : h));
+                FieldRow(FH - 1)[x] = (uint8_t)(h < 0 ? 0 : (h > 255 ? 255 : h));
             } else {
-                s_field[rowB + x] = 0;
+                FieldRow(FH - 1)[x] = 0;
             }
         }
     }
@@ -285,19 +304,18 @@ void cf_step(uint32_t t, const cf_cfg_t *c)
     /* 自下而上：热量上升 + 抖动 + 侧向冷却 */
     for (y = FH - 2; y >= 0; y--) {
         const int ofs = wind[y] - wind[y + 1];
-        const int row = y * FW, rowb = (y + 1) * FW;
         for (x = 0; x < FW; x++) {
             const uint8_t r = cf_rand((uint32_t)x * 5u + (uint32_t)y * 37u + t * 7u);
             const int jit = ((r & 2) ? 1 : 0) - ((r & 1) ? 1 : 0);
             int sx = x + ofs + jit;
             if (sx < 0) sx += FW; else if (sx >= FW) sx -= FW;
-            int v = s_field[rowb + sx];
+            int v = FieldRow(y + 1)[sx];
             const int dx2 = x - cx, ad2 = dx2 < 0 ? -dx2 : dx2;
             /* 上半段少收一点侧向冷却，火舌到顶时还占得住宽度 */
             int lat = (ad2 * ad2 * c->lat) >> 9;
             if (y < (FH >> 1)) lat >>= 1;
             v -= c->cool + ((r >> 2) & 1) + lat;
-            s_field[row + x] = (uint8_t)(v > 0 ? v : 0);
+            FieldRow(y)[x] = (uint8_t)(v > 0 ? v : 0);
         }
     }
 }
@@ -335,7 +353,7 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
 {
     int x, y, o;
     const uint16_t *pal = s_use;
-    if (!s_field || !dst) {
+    if (!FieldReady() || !dst) {
         return;
     }
 
@@ -378,7 +396,7 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
     /* 火焰：164 行热场拉到 240 行，火舌顶到屏幕上沿 */
     for (int sy = 0; sy < SCR; sy++) {
         const int fy = (sy * FH) / SCR;
-        const uint8_t *src = &s_field[fy * FW];
+        const uint8_t *src = FieldRow(fy);
         uint16_t *row = &dst[sy * SCR + FSX];
         for (x = 0; x < FW; x++) {
             const int h = src[x];
@@ -403,7 +421,7 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
                 if (m == 255) { dst[ly * SCR + lx] = pal[32]; continue; }
                 const int fx = lx - FSX, fy = (ly * FH) / SCR;
                 int hot = 0;
-                if (fx >= 0 && fx < FW && fy >= 0 && fy < FH) hot = s_field[fy * FW + fx];
+                if (fx >= 0 && fx < FW && fy >= 0 && fy < FH) hot = FieldRow(fy)[fx];
                 const int top = (y == 0) || ((kCfMask[(y - 1) * LW + x] >> 6) != (m >> 6));
                 const int grain = cf_rand((uint32_t)x * 5u + (uint32_t)y * 7u) & 15;
                 int li;

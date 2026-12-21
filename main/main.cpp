@@ -20,7 +20,6 @@
 #include "petal_scene.hpp"
 #include "dandelion_scene.hpp"
 #include "firework_scene.hpp"
-#include "solar_scene.hpp"
 #include "tree_scene.hpp"
 #include "rain_scene.hpp"
 #include "warp_scene.hpp"
@@ -70,8 +69,6 @@ const char* SceneName(uint8_t scene) {
             return "bars";
         case 4:
             return "flame";
-        case 5:
-            return "solar";
         case 6:
             return "firework";
         case 7:
@@ -116,7 +113,7 @@ const char* SceneName(uint8_t scene) {
 uint8_t NextScene(uint8_t cur) {
     // 照片之后接新场景，配网留在轮播最后。
     constexpr uint8_t kCycle[] = {
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23, 24, 16,
+        0,  1,  2,  3,  4,  6,  7,  8,  9,  10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23, 24, 16,
     };
     constexpr int n = static_cast<int>(sizeof(kCycle));
     for (int i = 0; i < n; ++i) {
@@ -178,6 +175,11 @@ extern "C" void app_main(void) {
     // 12 是已去掉的爱心，14 是并进庆祝的生日。编号留空，避免后面的场景号错位。
     if (scene == 12 || scene == 14) {
         scene = 13;
+        SaveScene(scene);
+    }
+    // 5 是已去掉的雪景球。旧记录停在这里时，改停到后面的烟花。
+    if (scene == 5) {
+        scene = 6;
         SaveScene(scene);
     }
     // 配网成功后场景号仍是 16，下次开机又停在「配网」。已经有凭证就回鱼缸。
@@ -342,8 +344,6 @@ extern "C" void app_main(void) {
             bars_frame(dt, entered);
         } else if (scene == 4) {
             flame_frame(dt);
-        } else if (scene == 5) {
-            solar_frame(dt);
         } else if (scene == 6) {
             firework_frame(dt);
         } else if (scene == 7) {

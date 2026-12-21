@@ -5,9 +5,11 @@
 
 #include <nvs.h>
 
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 
 #include <atomic>
+#include <cstring>
 
 namespace {
 
@@ -74,9 +76,13 @@ void flame_frame(float dt_sec) {
     Ensure();
     if (!cf_acquire()) {
         if (!s_warned) {
-            ESP_LOGE(kTag, "热场申请失败");
+            ESP_LOGE(kTag, "热场申请失败 free=%u largest=%u",
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                     static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
             s_warned = true;
         }
+        std::memset(display_fb(), 0, kScreenW * kScreenH * sizeof(uint16_t));
+        display_flush_full();
         return;
     }
     s_warned = false;
