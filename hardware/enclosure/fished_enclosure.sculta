@@ -1,5 +1,9 @@
 # fished 外壳。坐标与载板一致：原点在板左上角，X 向右，Y 向下，Z 向上（屏幕朝上）。
 # 底座带四条腿，打印时底板悬空，需要支撑。顶盖止口插进底座，开窗 32×32。
+# 底板靠前两侧开孔，中间留 10 mm 实心。四条腿是贴角的直角，宽 3 mm，竖边倒圆角。
+# 底板已开孔，内侧四角不再做螺丝柱和托台。
+# USB 开口上沿再抬 1 mm，下沿再降 2 mm。BOOT 孔下沿下移 1 mm。
+# 底板不再开麦克风孔。左壁只留一条对着麦克风的进声槽。USB 一侧底板开两个孔，和前面两个孔大小位置对称。
 units("mm")
 
 board = 50
@@ -33,26 +37,38 @@ outer1 = board + wall + gap
 _body = box(outer, outer, z_top - z_floor0, at=(cx, cy, (z_floor0 + z_top) / 2)) | bevel(vertical, corner_r, segs=corner_segs)
 _cavity = box(inner, inner, z_top - z_floor1 + 2, at=(cx, cy, z_floor1 + (z_top - z_floor1 + 2) / 2))
 _leg_h = leg + 0.2
-_legs = box(8, 8, _leg_h, at=(outer0 + 4, outer0 + 4, _leg_h / 2)) | bevel(vertical, corner_r, segs=corner_segs) | add(box(8, 8, _leg_h, at=(outer1 - 4, outer0 + 4, _leg_h / 2)) | bevel(vertical, corner_r, segs=corner_segs)) | add(box(8, 8, _leg_h, at=(outer0 + 4, outer1 - 4, _leg_h / 2)) | bevel(vertical, corner_r, segs=corner_segs)) | add(box(8, 8, _leg_h, at=(outer1 - 4, outer1 - 4, _leg_h / 2)) | bevel(vertical, corner_r, segs=corner_segs))
+_lz = _leg_h / 2
+leg_w = 3
+leg_len = 8
+_leg_r = 1.5
+_leg_bl = (box(leg_len, leg_w, _leg_h, at=(outer0 + leg_len / 2, outer0 + leg_w / 2, _lz)) | add(box(leg_w, leg_len, _leg_h, at=(outer0 + leg_w / 2, outer0 + leg_len / 2, _lz)))) | bevel(vertical, _leg_r, segs=6)
+_leg_br = (box(leg_len, leg_w, _leg_h, at=(outer1 - leg_len / 2, outer0 + leg_w / 2, _lz)) | add(box(leg_w, leg_len, _leg_h, at=(outer1 - leg_w / 2, outer0 + leg_len / 2, _lz)))) | bevel(vertical, _leg_r, segs=6)
+_leg_fl = (box(leg_len, leg_w, _leg_h, at=(outer0 + leg_len / 2, outer1 - leg_w / 2, _lz)) | add(box(leg_w, leg_len, _leg_h, at=(outer0 + leg_w / 2, outer1 - leg_len / 2, _lz)))) | bevel(vertical, _leg_r, segs=6)
+_leg_fr = (box(leg_len, leg_w, _leg_h, at=(outer1 - leg_len / 2, outer1 - leg_w / 2, _lz)) | add(box(leg_w, leg_len, _leg_h, at=(outer1 - leg_w / 2, outer1 - leg_len / 2, _lz)))) | bevel(vertical, _leg_r, segs=6)
+_legs = _leg_bl | add(_leg_br) | add(_leg_fl) | add(_leg_fr)
 
-_usb = box(13, wall + gap + 2, 7.5, at=(25, outer0 + (wall + gap) / 2, z_pcb0 - 7.5 / 2))
-_boot = box(5, wall + gap + 2, front_h + 1, at=(25, outer1 - (wall + gap) / 2, z_pcb1 + (front_h + 1) / 2))
-_mic = cyl(2.75, floor_t + 0.8, segs=48, at=(11.5, 31.69, z_floor0 + floor_t / 2))
+_usb_bot = z_pcb0 - 2
+_usb_top = z_top - 2
+_usb_h = _usb_top - _usb_bot
+_usb = box(13, wall + gap + 2, _usb_h, at=(25, outer0 + (wall + gap) / 2, _usb_bot + _usb_h / 2))
+_boot_h = front_h + 2
+_boot = box(5, wall + gap + 2, _boot_h, at=(25, outer1 - (wall + gap) / 2, z_pcb1 - 1 + _boot_h / 2))
 _slot_z = z_floor0 + floor_t / 2
-_slots = box(2.5, 8, floor_t + 0.8, at=[(34, 41, _slot_z), (39, 41, _slot_z), (44, 41, _slot_z)])
-
-_posts = cyl(2.5, 5.1, segs=48, at=(2.5, 2.5, 8.45)) | add(cyl(2.5, 5.1, segs=48, at=(47.5, 2.5, 8.45))) | add(cyl(2.5, 5.1, segs=48, at=(2.5, 47.5, 8.45))) | add(box(3.6, 3.6, 5.1, at=(48.8, 48.8, 8.45)))
-_screws = cyl(0.85, 4.4, segs=32, at=(2.5, 2.5, 9.1)) | add(cyl(0.85, 4.4, segs=32, at=(47.5, 2.5, 9.1))) | add(cyl(0.85, 4.4, segs=32, at=(2.5, 47.5, 9.1)))
+# 两边各开 19×13.6，中间 X 20~30 留实心。Y 从 35.2 起。
+_aht = box(19, 13.6, floor_t + 0.8, at=[(10.5, 42.0, _slot_z), (39.5, 42.0, _slot_z)])
+# USB 一侧按板心 Y=25 对称：前面孔心 Y=42，背面孔心 Y=8。
+_usb_floor = box(19, 13.6, floor_t + 0.8, at=[(10.5, 8.0, _slot_z), (39.5, 8.0, _slot_z)])
+# 左壁一条槽，对着麦克风，开在背面腔内。
+_mic_vent = box(wall + gap + 2, 6, 3, at=(outer0 + (wall + gap) / 2, 31.69, 8.5))
 
 base = _body
     | add(_legs)
     | cut(_cavity)
     | cut(_usb)
     | cut(_boot)
-    | cut(_mic)
-    | cut(_slots)
-    | add(_posts)
-    | cut(_screws)
+    | cut(_aht)
+    | cut(_usb_floor)
+    | cut(_mic_vent)
     | mat("pla_base", color=(0.92, 0.90, 0.84), roughness=0.6)
 
 _plate = box(outer, outer, lid_t, at=(cx, cy, z_top + lid_t / 2)) | bevel(vertical, corner_r, segs=corner_segs) | bevel(top_rim, 0.6, segs=4)
