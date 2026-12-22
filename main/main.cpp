@@ -301,7 +301,7 @@ extern "C" void app_main(void) {
         if (scene != 2) {
             tree_release();
         }
-        if (scene != 3 && scene != 23) {
+        if (scene != 3 && scene != 11 && scene != 23) {
             mic_release();
         }
         if (scene != 4) {
@@ -339,7 +339,7 @@ extern "C" void app_main(void) {
         } else if (scene == 10) {
             petal_frame(dt);
         } else if (scene == 11) {
-            clock_frame(dt);
+            clock_frame(dt, entered);
         } else if (scene == 13 || scene == 14) {
             count_year_frame(dt, entered);
         } else if (scene == kPhoto) {
