@@ -2,7 +2,7 @@
 
 桌上的一块 240×240 小屏。黑底留给棱镜，亮的鱼、灯和花像浮在盒子里。短按 BOOT 换场景，开机后停在上次那一幕。
 
-当前能直接烧录运行的是 ESP32-C3 载板。仓库里还有一块 ESP32-S3 新板，固件还没切过去。
+当前能直接烧录运行的是 ESP32-C3 载板。
 
 ![鱼缸](preview/jelly.gif)
 
@@ -171,12 +171,6 @@
 ![C3 载板背面](docs/images/carrier-back.png)
 
 工程在 `hardware/carrier/`。
-
-ESP32-S3 新板在 `hardware/prism-s3/`。正面是 USB、屏幕排针和按键，背面是模组、麦克风、功放和可选的温湿度、六轴。这块板的软件还没接上，现在不要按 C3 固件去烧它。
-
-![S3 新板正面](docs/images/prism-s3-front.png)
-
-![S3 新板背面](docs/images/prism-s3-back.png)
 
 ## 3D 打印
 
