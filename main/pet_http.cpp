@@ -50,7 +50,7 @@ const char* SceneLabel(uint8_t scene) {
         case 7:
             return "动图";
         case 8:
-            return "月相";
+            return "太阳系";
         case 9:
             return "蒲公英";
         case 10:

@@ -16,7 +16,7 @@
 #include "wifi_provision.hpp"
 #include "flame_scene.hpp"
 #include "firefly_scene.hpp"
-#include "moon_scene.hpp"
+#include "solar_scene.hpp"
 #include "petal_scene.hpp"
 #include "dandelion_scene.hpp"
 #include "firework_scene.hpp"
@@ -74,7 +74,7 @@ const char* SceneName(uint8_t scene) {
         case 7:
             return "firefly";
         case 8:
-            return "moon";
+            return "solar";
         case 9:
             return "dandelion";
         case 10:
@@ -333,7 +333,7 @@ extern "C" void app_main(void) {
         } else if (scene == 7) {
             firefly_frame(dt);
         } else if (scene == 8) {
-            moon_frame(dt);
+            solar_frame(dt);
         } else if (scene == 9) {
             dandelion_frame(dt);
         } else if (scene == 10) {

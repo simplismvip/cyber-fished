@@ -19,7 +19,7 @@ idf_component_register(
         "campfire_fx.c"
         "firework_scene.cpp"
         "firefly_scene.cpp"
-        "moon_scene.cpp"
+        "solar_scene.cpp"
         "dandelion_scene.cpp"
         "petal_scene.cpp"
         "clock_scene.cpp"
