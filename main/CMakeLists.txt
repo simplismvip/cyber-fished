@@ -23,6 +23,7 @@ idf_component_register(
         "dandelion_scene.cpp"
         "petal_scene.cpp"
         "clock_scene.cpp"
+        "shift_scene.cpp"
         "count_scene.cpp"
         "photo_scene.cpp"
         "provision_scene.cpp"
