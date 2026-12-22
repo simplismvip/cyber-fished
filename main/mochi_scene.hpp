@@ -24,3 +24,7 @@ struct MochiStatus {
     uint8_t asleep;
 };
 void mochi_status(MochiStatus* out);
+
+// 脸的颜色。边框和腮红按这个颜色推出来，不单独给用户选。
+void mochi_skin(uint8_t* r, uint8_t* g, uint8_t* b);
+void mochi_skin_apply(uint8_t r, uint8_t g, uint8_t b);

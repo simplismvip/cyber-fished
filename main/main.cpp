@@ -21,7 +21,6 @@
 #include "petal_scene.hpp"
 #include "dandelion_scene.hpp"
 #include "firework_scene.hpp"
-#include "solar_scene.hpp"
 #include "tree_scene.hpp"
 #include "rain_scene.hpp"
 #include "warp_scene.hpp"
@@ -71,8 +70,6 @@ const char* SceneName(uint8_t scene) {
             return "bars";
         case 4:
             return "flame";
-        case 5:
-            return "solar";
         case 6:
             return "firework";
         case 7:
@@ -117,7 +114,7 @@ const char* SceneName(uint8_t scene) {
 uint8_t NextScene(uint8_t cur) {
     // 照片之后接新场景，配网留在轮播最后。
     constexpr uint8_t kCycle[] = {
-        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23, 24, 16,
+        0,  1,  2,  3,  4,  6,  7,  8,  9,  10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23, 24, 16,
     };
     constexpr int n = static_cast<int>(sizeof(kCycle));
     for (int i = 0; i < n; ++i) {
@@ -181,6 +178,11 @@ extern "C" void app_main(void) {
         scene = 13;
         SaveScene(scene);
     }
+    // 5 是已去掉的雪景球。旧记录停在这里时，改停到后面的烟花。
+    if (scene == 5) {
+        scene = 6;
+        SaveScene(scene);
+    }
     // 配网成功后场景号仍是 16，下次开机又停在「配网」。已经有凭证就回鱼缸。
     if (scene == kProvision && wifi_has_credentials()) {
         scene = 0;
@@ -224,15 +226,10 @@ extern "C" void app_main(void) {
 
         aht20_poll();
         pet_http_poll();
-        if (scene != kPhoto && photo_waiting()) {
-            photo_cancel();
-        }
         {
             const ProvState prov = wifi_provision_state();
-            if (scene == kPhoto && photo_waiting()) {
-                status_led_set(LedPattern::Photo);
-            } else if (prov == ProvState::Portal || prov == ProvState::Saving ||
-                       prov == ProvState::Rebooting) {
+            if (prov == ProvState::Portal || prov == ProvState::Saving ||
+                prov == ProvState::Rebooting) {
                 status_led_set(LedPattern::Provision);
             } else {
                 status_led_set(LedPattern::Off);
@@ -252,13 +249,6 @@ extern "C" void app_main(void) {
                      gpio_get_level(static_cast<gpio_num_t>(BOARD_BOOT_GPIO)));
         }
         if (ev == ButtonEvent::Short) {
-            // 传图等待中短按 = 取消本次等待。按键必须在这里吞掉，
-            // 否则会继续往下走到场景切换，用户按「取消」却被踢到下一个场景。
-            const bool consumed = scene == kPhoto && photo_waiting();
-            if (consumed) {
-                photo_cancel();
-                ESP_LOGI(kTag, "photo wait cancelled");
-            }
 #if SCENE_BENCH
             if (fps_frames > 0) {
                 const float secs =
@@ -280,9 +270,7 @@ extern "C" void app_main(void) {
             entered = true;
             ESP_LOGI(kTag, "scene %s", SceneName(scene));
 #else
-            if (consumed) {
-                entered = true;
-            } else if (scene == kProvision && provision_handle_short()) {
+            if (scene == kProvision && provision_handle_short()) {
                 entered = true;
             } else {
                 scene = NextScene(scene);
@@ -293,8 +281,6 @@ extern "C" void app_main(void) {
 #endif
         } else if (ev == ButtonEvent::Long && scene == 0) {
             tank_feed();
-        } else if (ev == ButtonEvent::Long && scene == kPhoto) {
-            photo_begin_wait();
         } else if (ev == ButtonEvent::Long && scene == kProvision) {
             provision_handle_long();
             entered = true;
@@ -350,8 +336,6 @@ extern "C" void app_main(void) {
             bars_frame(dt, entered);
         } else if (scene == 4) {
             flame_frame(dt);
-        } else if (scene == 5) {
-            solar_frame(dt);
         } else if (scene == 6) {
             firework_frame(dt);
         } else if (scene == 7) {

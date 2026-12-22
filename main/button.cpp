@@ -1,18 +1,54 @@
 #include "button.hpp"
 
 #include "board_config.h"
+#include "button_logic.hpp"
 
 #include <esp_log.h>
 #include <esp_timer.h>
 
 #include <driver/gpio.h>
 
+#include <freertos/FreeRTOS.h>
+
 namespace {
 
-bool s_down = false;
-bool s_long_sent = false;
-int64_t s_down_at = 0;
-int64_t s_arm_at = 0;
+constexpr int64_t kSampleUs = 10000;
+constexpr int kQueue = 4;
+
+ButtonLogic s_logic;
+ButtonEvent s_queue[kQueue];
+int s_head = 0;
+int s_count = 0;
+portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+esp_timer_handle_t s_timer = nullptr;
+
+void Push(ButtonEvent ev) {
+    if (ev == ButtonEvent::None || s_count >= kQueue) {
+        return;
+    }
+    s_queue[(s_head + s_count) % kQueue] = ev;
+    ++s_count;
+}
+
+ButtonEvent Pop() {
+    if (s_count == 0) {
+        return ButtonEvent::None;
+    }
+    const ButtonEvent ev = s_queue[s_head];
+    s_head = (s_head + 1) % kQueue;
+    --s_count;
+    return ev;
+}
+
+void Sample() {
+    const bool down = gpio_get_level(static_cast<gpio_num_t>(BOARD_BOOT_GPIO)) == 0;
+    const int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_mux);
+    Push(s_logic.Feed(down, now));
+    portEXIT_CRITICAL(&s_mux);
+}
+
+void OnSample(void*) { Sample(); }
 
 }  // namespace
 
@@ -28,30 +64,27 @@ void button_init() {
     io.pull_down_en = GPIO_PULLDOWN_DISABLE;
     io.intr_type = GPIO_INTR_DISABLE;
     gpio_config(&io);
-    s_arm_at = esp_timer_get_time() + 300000;
+    s_logic.Arm(esp_timer_get_time() + 300000);
     ESP_LOGI("button", "GPIO%d level %d (1=released)", BOARD_BOOT_GPIO, gpio_get_level(pin));
+
+    const esp_timer_create_args_t args = {
+        .callback = &OnSample,
+        .arg = nullptr,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "button",
+        .skip_unhandled_events = true,
+    };
+    if (esp_timer_create(&args, &s_timer) == ESP_OK) {
+        esp_timer_start_periodic(s_timer, kSampleUs);
+    } else {
+        ESP_LOGW("button", "采样定时器创建失败，退回按帧读取");
+    }
 }
 
 ButtonEvent button_poll() {
-    const bool down = gpio_get_level(static_cast<gpio_num_t>(BOARD_BOOT_GPIO)) == 0;
-    const int64_t now = esp_timer_get_time();
-    if (now < s_arm_at) {
-        s_down = down;
-        return ButtonEvent::None;
-    }
-
-    ButtonEvent ev = ButtonEvent::None;
-    if (down && !s_down) {
-        s_down_at = now;
-        s_long_sent = false;
-    }
-    if (down && !s_long_sent && now - s_down_at >= BOARD_BOOT_LONG_US) {
-        s_long_sent = true;
-        ev = ButtonEvent::Long;
-    }
-    if (!down && s_down && !s_long_sent && now - s_down_at >= 40000) {
-        ev = ButtonEvent::Short;
-    }
-    s_down = down;
+    Sample();
+    portENTER_CRITICAL(&s_mux);
+    const ButtonEvent ev = Pop();
+    portEXIT_CRITICAL(&s_mux);
     return ev;
 }

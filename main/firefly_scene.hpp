@@ -1,7 +1,11 @@
 #pragma once
 
-#include <cstdint>
+#include <stddef.h>
+#include <stdint.h>
 
 void firefly_frame(float dt_sec);
-// 网页传来的像素动图。blob 为 4 字节头（帧数、间隔）加像素，函数负责释放。
-bool firefly_commit_upload(uint8_t* blob, int len);
+// 配置页按小块送来像素动图。先擦分区，再按偏移写入，收齐后补上头。
+bool firefly_store_begin(int frames, int delay);
+bool firefly_store_write(size_t offset, const uint8_t* data, size_t len);
+bool firefly_store_finish();
+void firefly_store_abort();

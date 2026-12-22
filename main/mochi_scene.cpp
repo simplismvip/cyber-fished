@@ -3,6 +3,8 @@
 #include "aht20.hpp"
 #include "fx.hpp"
 #include "mic.hpp"
+#include "mochi_pixel.hpp"
+#include "mochi_tint.hpp"
 #include "wifi_time.hpp"
 
 #include <esp_log.h>
@@ -17,17 +19,16 @@ namespace {
 
 constexpr const char* kTag = "mochi";
 
-constexpr uint16_t kInk = 0x2925;
-constexpr uint16_t kEdge = 0x9B6C;
-constexpr uint16_t kBody = 0xFFDF;
-constexpr uint16_t kPink = 0xFD95;
-constexpr uint16_t kHeartC = 0xF48F;
-constexpr uint16_t kGreen = 0x76B2;
-constexpr uint16_t kLeaf = 0xB7D9;
-constexpr uint16_t kShadow = 0x2945;
-constexpr uint16_t kWhite = 0xFFFF;
-constexpr uint16_t kStar = 0xFE0C;
-constexpr uint16_t kSweat = 0x8E9E;
+constexpr uint32_t kDefaultSkin = 0x00F7C4C1u;
+constexpr uint16_t kPixInk = Rgb565(41, 36, 41);
+constexpr uint16_t kPixLeaf = Rgb565(168, 214, 150);
+constexpr uint16_t kPixLeafEdge = Rgb565(90, 150, 86);
+constexpr uint16_t kPixShadow = Rgb565(48, 44, 52);
+constexpr uint16_t kPixWhite = Rgb565(255, 255, 255);
+constexpr uint16_t kPixHeart = Rgb565(232, 96, 112);
+constexpr uint16_t kPixSweat = Rgb565(120, 176, 214);
+constexpr int kPixScale = kMochiScale;
+constexpr int kPixOrigin = kMochiOrigin;
 
 // 阈值和动画时长放在这里，不写进具体的画图过程。回差避免在临界值上来回跳。
 constexpr float kTempHot = 27.0f;
@@ -112,6 +113,12 @@ int s_drowsy_phase = 0;
 int s_greet_ms = 0;
 bool s_sleep_noted = false;
 bool s_nvs_ready = false;
+std::atomic<uint32_t> s_skin{kDefaultSkin};
+bool s_skin_loaded = false;
+uint32_t s_skin_seen = 0xFFFFFFFFu;
+uint16_t s_fill_c = Rgb565(247, 196, 193);
+uint16_t s_outline_c = Rgb565(134, 108, 101);
+uint16_t s_blush_c = Rgb565(232, 140, 138);
 uint8_t s_hours[24] = {};
 
 struct Pub {
@@ -177,7 +184,44 @@ int HourNow() {
     return tm_now.tm_hour;
 }
 
+void PaintSkin(uint32_t ink) {
+    const uint8_t r = static_cast<uint8_t>((ink >> 16) & 0xFF);
+    const uint8_t g = static_cast<uint8_t>((ink >> 8) & 0xFF);
+    const uint8_t b = static_cast<uint8_t>(ink & 0xFF);
+    uint8_t outline_r = 0;
+    uint8_t outline_g = 0;
+    uint8_t outline_b = 0;
+    uint8_t blush_r = 0;
+    uint8_t blush_g = 0;
+    uint8_t blush_b = 0;
+    MochiOutline(r, g, b, &outline_r, &outline_g, &outline_b);
+    MochiBlush(r, g, b, &blush_r, &blush_g, &blush_b);
+    s_fill_c = Rgb565(r, g, b);
+    s_outline_c = Rgb565(outline_r, outline_g, outline_b);
+    s_blush_c = Rgb565(blush_r, blush_g, blush_b);
+    s_skin_seen = ink;
+}
+
+void EnsureSkin() {
+    if (!s_skin_loaded) {
+        s_skin_loaded = true;
+        nvs_handle_t handle = 0;
+        if (nvs_open("mochi", NVS_READONLY, &handle) == ESP_OK) {
+            uint32_t ink = kDefaultSkin;
+            if (nvs_get_u32(handle, "skin", &ink) == ESP_OK) {
+                s_skin.store(ink);
+            }
+            nvs_close(handle);
+        }
+    }
+    const uint32_t ink = s_skin.load();
+    if (ink != s_skin_seen) {
+        PaintSkin(ink);
+    }
+}
+
 void LoadPet() {
+    EnsureSkin();
     if (s_nvs_ready) {
         return;
     }
@@ -350,7 +394,7 @@ const char* SayLine() {
     if (s_energy < 36) {
         return "屋子里静静的。";
     }
-    return "在发呆，偶尔看看头顶的芽。";
+    return "在发呆，偶尔晃晃触角。";
 }
 
 void Publish() {
@@ -629,409 +673,133 @@ void Advance(int dt) {
     }
 }
 
-struct Pose {
-    int cx;
-    int cy;
-    int rx;
-    int ry;
-    int blush;
-    int sprout;
-    int gaze_x;
-    int gaze_y;
-    int yawn;
-    int eye;
-    int shadow;
-};
-
-Pose MakePose() {
-    const int clock = s_clock;
-    int sway = Sin256(clock / 18) * 2 / 127;
-    int body_y = Sin256(clock / 16) / 80;
-    int sprout = Sin256(clock / 12) * 3 / 127;
-    int narrow = 100;
-    int flat = 100;
-    int blush = 100;
-    int gaze_x = 0;
-    int gaze_y = 0;
-    int yawn = 0;
-    int eye = 100;
-    int shadow = 56;
-    const int raw_u = s_dur > 0 ? s_ms * 256 / s_dur : 0;
-    const int u = raw_u > 255 ? 255 : raw_u;
-
-    switch (s_clip) {
-        case Clip::Happy:
-            break;
-        case Clip::Sway:
-            sway = Sin256(s_ms / 3) * 12 / 127;
-            break;
-        case Clip::Curious:
-            gaze_x = Sin256(s_ms / 4) * 5 / 127;
-            gaze_y = -7;
-            sway = gaze_x;
-            break;
-        case Clip::Sprout:
-            sprout = Sin256(s_ms / 2) * 8 / 127;
-            gaze_y = -12;
-            sway = 0;
-            break;
-        case Clip::Shy:
-            blush = 165;
-            gaze_x = -6;
-            sway = Sin256(s_ms / 6) * 2 / 127;
-            break;
-        case Clip::Heart:
-            break;
-        case Clip::Hop:
-            if (u < 70) {
-                body_y = -18 * u / 70;
-            } else if (u < 140) {
-                body_y = -18 * (140 - u) / 70;
-            }
-            break;
-        case Clip::Yawn:
-            if (u < 90) {
-                yawn = u * 100 / 90;
-            } else if (u < 155) {
-                yawn = 100;
-            } else {
-                yawn = 100 - (u - 155) * 100 / 100;
-                if (yawn < 0) {
-                    yawn = 0;
-                }
-            }
-            break;
-        case Clip::Bounce: {
-            constexpr int kHop = 500;
-            const int hu = s_ms % kHop;
-            const int dir = ((s_ms / kHop) & 1) != 0 ? -1 : 1;
-            const int lift = Sin256(hu * 128 / kHop) * 22 / 127;
-            sway = dir * 24 * (hu * 2 - kHop) / kHop;
-            body_y = -lift;
-            sprout = lift / 5;
-            blush = 120;
-            if (hu < 70) {
-                const int k = 70 - hu;
-                flat = 100 + 32 * k / 70;
-                narrow = 100 + 10 * k / 70;
-                body_y += 5 * k / 70;
-            } else if (hu > 430) {
-                const int k = hu - 430;
-                flat = 100 + 32 * k / 70;
-                narrow = 100 + 10 * k / 70;
-                body_y += 6 * k / 70;
-            } else {
-                flat = 90;
-                narrow = 96;
-            }
-            shadow = 34 + 24 * (22 - lift) / 22;
-            break;
-        }
-        case Clip::Daze:
-            eye = 50;
-            sway = Sin256(s_ms / 10) / 100;
-            break;
-        case Clip::Nap: {
-            const int k = u < 115 ? u * 100 / 115 : 100;
-            flat = 100 + 55 * k / 100;
-            body_y += 30 * k / 100;
-            eye = 30;
-            sway /= 4;
-            break;
-        }
-        case Clip::Sleep:
-            sway /= 5;
-            body_y /= 3;
-            eye = 0;
-            break;
-        case Clip::Surprised:
-            gaze_y = -4;
-            if (u < 80) {
-                body_y = -10 * (80 - u) / 80;
-            }
-            break;
-        case Clip::Loud:
-            if (u < 56) {
-                body_y = -24 * u / 56;
-            } else if (u < 128) {
-                body_y = -24 * (128 - u) / 72;
-            }
-            break;
-        case Clip::Hot:
-            sway = Sin256(s_ms / 2) * 8 / 127;
-            eye = 70;
-            break;
-        case Clip::Cold:
-            narrow = 74;
-            sway = Sin256(s_ms) * 3 / 127;
-            eye = 72;
-            break;
-        case Clip::Humid:
-            eye = 42;
-            sway = Sin256(s_ms / 8) * 2 / 127;
-            break;
-        case Clip::Dry:
-            break;
-    }
-
-    if (flat < 70) {
-        flat = 70;
-    }
-    if (narrow < 60) {
-        narrow = 60;
-    }
-    Pose pose;
-    pose.cx = 120 + sway;
-    pose.cy = 128 + body_y;
-    pose.rx = 86 * narrow / 100;
-    pose.ry = 73 * 100 / flat;
-    pose.blush = blush;
-    pose.sprout = sprout;
-    pose.gaze_x = gaze_x;
-    pose.gaze_y = gaze_y;
-    pose.yawn = yawn;
-    pose.eye = eye;
-    pose.shadow = shadow;
-    if (pose.rx < 8) {
-        pose.rx = 8;
-    }
-    if (pose.ry < 8) {
-        pose.ry = 8;
-    }
-    return pose;
-}
-
-void HappyEye(int x, int y) {
-    FillEll(x, y, 16, 10, kInk, 0);
-    FillEll(x, y + 6, 18, 8, kBody, 0);
-}
-
-void ShutEye(int x, int y) {
-    FillEll(x, y, 16, 8, kInk, 0);
-    FillEll(x, y + 5, 18, 6, kBody, 0);
-}
-
-void ThickSeg(int x0, int y0, int x1, int y1) {
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            Line(x0 + dx, y0 + dy, x1 + dx, y1 + dy, kInk);
-        }
-    }
-}
-
-void QuadArc(int ax, int ay, int bx, int by, int cx, int cy) {
-    int px = ax;
-    int py = ay;
-    for (int i = 1; i <= 10; ++i) {
-        const int u = 10 - i;
-        const int x = (u * u * ax + 2 * u * i * bx + i * i * cx) / 100;
-        const int y = (u * u * ay + 2 * u * i * by + i * i * cy) / 100;
-        ThickSeg(px, py, x, y);
-        px = x;
-        py = y;
-    }
-}
-
-void WMouth(int mx, int my, int scale) {
-    const int half = 13 * scale / 100;
-    const int mid = 13 * scale / 200;
-    const int dip = 9 * scale / 100;
-    const int join = scale / 100;
-    QuadArc(mx - half, my, mx - mid, my + dip, mx, my + join);
-    QuadArc(mx, my + join, mx + mid, my + dip, mx + half, my);
-}
-
-void OpenEye(int x, int y, int rx, int ry, int hlx, int hly) {
-    if (ry < 2) {
-        ry = 2;
-    }
-    FillEll(x, y, rx, ry, kInk, 0);
-    if (ry >= 8) {
-        FillEll(x + hlx, y + hly, 4, 4, kWhite, 0);
-    } else if (ry >= 5) {
-        FillEll(x + hlx, y + hly, 3, 3, kWhite, 0);
-    }
-}
-
-void Plus(int x, int y, int r, uint16_t color) {
-    Line(x - r, y, x + r, y, color);
-    Line(x - r, y + 1, x + r, y + 1, color);
-    Line(x, y - r, x, y + r, color);
-    Line(x + 1, y - r, x + 1, y + r, color);
-}
-
-void Heart(int x, int y, int s) {
-    if (s < 3) {
-        s = 3;
-    }
-    FillEll(x - s / 2, y, s / 2 + 1, s / 2 + 1, kHeartC, 0);
-    FillEll(x + s / 2, y, s / 2 + 1, s / 2 + 1, kHeartC, 0);
-    FillEll(x, y + s / 2, s, s / 2 + 1, kHeartC, 0);
-}
-
-void Drop(int x, int y, int s) {
-    FillEll(x, y, 3 * s / 2, 5 * s / 2, kSweat, 0);
-    FillEll(x - 1, y - 2, 1, 2, kWhite, 0);
-    Line(x, y + 4 * s / 2, x, y + 7 * s / 2, kSweat);
-}
-
-void Zee(int x, int y, int s) {
-    Line(x - s, y - s, x + s, y - s, kWhite);
-    Line(x - s, y - s + 1, x + s, y - s + 1, kWhite);
-    Line(x + s, y - s, x - s, y + s, kWhite);
-    Line(x + s - 1, y - s, x - s - 1, y + s, kWhite);
-    Line(x - s, y + s, x + s, y + s, kWhite);
-    Line(x - s, y + s + 1, x + s, y + s + 1, kWhite);
-}
-
-void Draw(const Pose& pose) {
-    const int cx = pose.cx;
-    const int cy = pose.cy;
-    FillEll(pose.cx, 214, pose.shadow, 7, kShadow, 0);
-    FillEll(cx, cy, pose.rx + 2, pose.ry + 2, kEdge, 0);
-    FillEll(cx, cy, pose.rx, pose.ry, kBody, 0);
-    FillEll(cx - 26, cy - 28, 14, 9, kWhite, 0);
-
-    const int top = cy - pose.ry;
-    const int sy = top - 18 + pose.sprout;
-    Line(cx - 1, top - 1, cx - 1, sy + 6, kGreen);
-    Line(cx, top - 1, cx, sy + 6, kGreen);
-    Line(cx + 1, top - 1, cx + 1, sy + 6, kGreen);
-    FillEll(cx - 16, sy + 2, 18, 9, kEdge, 0);
-    FillEll(cx - 16, sy + 2, 15, 7, kLeaf, 0);
-    FillEll(cx + 15, sy - 1, 17, 8, kEdge, 0);
-    FillEll(cx + 15, sy - 1, 14, 6, kLeaf, 0);
-
-    const int brx = 12 * pose.blush / 100;
-    const int bry = 7 * pose.blush / 100;
-    FillEll(cx - 38, cy + 16, brx, bry, kPink, 0);
-    FillEll(cx - 42, cy + 14, 3, 2, kWhite, 0);
-    FillEll(cx + 38, cy + 16, brx, bry, kPink, 0);
-    FillEll(cx + 34, cy + 14, 3, 2, kWhite, 0);
-
-    int eh = pose.eye * 14 / 100;
-    if (eh < 5) {
-        eh = 5;
-    }
-    switch (s_clip) {
-        case Clip::Happy:
-        case Clip::Heart:
-        case Clip::Bounce:
-            HappyEye(cx - 28, cy - 8);
-            HappyEye(cx + 28, cy - 8);
-            WMouth(cx, cy + 20, 150);
-            break;
-        case Clip::Yawn:
-            if (pose.yawn > 45) {
-                ShutEye(cx - 28, cy - 8);
-                ShutEye(cx + 28, cy - 8);
-            } else {
-                HappyEye(cx - 28, cy - 6);
-                HappyEye(cx + 28, cy - 6);
-            }
-            {
-                const int mry = 6 + 16 * pose.yawn / 100;
-                const int mrx = 12 - 2 * pose.yawn / 100;
-                FillEll(cx, cy + 22, mrx, mry, kInk, 0);
-                if (mry > 6) {
-                    FillEll(cx, cy + 20, mrx - 3, mry - 4, kBody, 0);
-                }
-            }
-            break;
-        case Clip::Sleep:
-            ShutEye(cx - 28, cy - 8);
-            ShutEye(cx + 28, cy - 8);
-            WMouth(cx, cy + 20, 100);
-            break;
-        case Clip::Shy:
-            OpenEye(cx - 24 + pose.gaze_x, cy - 8, 11, 13, -4, -3);
-            OpenEye(cx + 20 + pose.gaze_x, cy - 8, 11, 13, -4, -3);
-            WMouth(cx - 2, cy + 22, 110);
-            break;
-        case Clip::Surprised:
-        case Clip::Loud:
-            OpenEye(cx - 28, cy - 10 + pose.gaze_y, 14, 17, -4, -4);
-            OpenEye(cx + 28, cy - 10 + pose.gaze_y, 14, 17, -4, -4);
-            FillEll(cx, cy + 24, 10, 11, kInk, 0);
-            FillEll(cx, cy + 24, 6, 7, kBody, 0);
-            break;
-        case Clip::Curious:
-        case Clip::Sprout:
-            OpenEye(cx - 28 + pose.gaze_x, cy - 10 + pose.gaze_y, 12, 15, -3, -5);
-            OpenEye(cx + 28 + pose.gaze_x, cy - 10 + pose.gaze_y, 12, 15, -3, -5);
-            if (s_clip == Clip::Curious) {
-                FillEll(cx, cy + 22, 7, 8, kInk, 0);
-                FillEll(cx, cy + 22, 4, 5, kBody, 0);
-            } else {
-                WMouth(cx, cy + 20, 115);
-            }
-            break;
-        case Clip::Dry:
-            OpenEye(cx - 28, cy - 10, 12, 15, -4, -4);
-            OpenEye(cx + 28, cy - 10, 12, 15, -4, -4);
-            Line(cx - 16, cy + 18, cx - 6, cy + 26, kInk);
-            Line(cx - 6, cy + 26, cx + 4, cy + 16, kInk);
-            Line(cx + 4, cy + 16, cx + 16, cy + 26, kInk);
-            Line(cx - 16, cy + 20, cx - 6, cy + 28, kInk);
-            Line(cx - 6, cy + 28, cx + 4, cy + 18, kInk);
-            Line(cx + 4, cy + 18, cx + 16, cy + 28, kInk);
-            break;
-        case Clip::Cold:
-            OpenEye(cx - 28, cy - 6, 11, eh, -3, -2);
-            OpenEye(cx + 28, cy - 6, 11, eh, -3, -2);
-            WMouth(cx, cy + 20, 95);
-            break;
+uint16_t PixColor(char ch) {
+    switch (ch) {
+        case 'o':
+            return s_outline_c;
+        case 'b':
+            return s_fill_c;
+        case 'k':
+            return kPixInk;
+        case 'p':
+            return s_blush_c;
+        case 'h':
+        case 'z':
+            return kPixWhite;
+        case 'l':
+            return kPixLeaf;
+        case 'g':
+            return kPixLeafEdge;
+        case 's':
+            return kPixShadow;
         default:
-            OpenEye(cx - 28, cy - 10, 12, eh, -4, -4);
-            OpenEye(cx + 28, cy - 10, 12, eh, -4, -4);
-            WMouth(cx, cy + 20, 130);
-            break;
+            return 0;
     }
+}
 
-    if (s_clip == Clip::Happy || s_clip == Clip::Bounce) {
-        constexpr int kStarX[] = {28, 208, 170, 46};
-        constexpr int kStarY[] = {64, 56, 30, 38};
-        constexpr int kStarDelay[] = {0, 160, 310, 80};
-        for (int i = 0; i < 4; ++i) {
-            const int phase = (s_clock + kStarDelay[i]) % 480;
-            if (phase >= 260) {
-                continue;
-            }
-            const int r = 2 + (phase < 130 ? phase / 45 : (260 - phase) / 45);
-            Plus(kStarX[i], kStarY[i], r, kStar);
-        }
-    } else if (s_clip == Clip::Heart) {
-        const int raw_u = s_dur > 0 ? s_ms * 256 / s_dur : 0;
-        const int u = raw_u > 255 ? 255 : raw_u;
-        const int grow = Sin256(u / 2);
-        const int sz = 4 + grow * 7 / 127;
-        Heart(cx - 58, cy - 10 - u * 46 / 256, sz < 3 ? 3 : sz);
-    } else if (s_clip == Clip::Surprised || s_clip == Clip::Loud) {
-        Drop(cx + 64, cy - 30, 2);
-    } else if (s_clip == Clip::Hot) {
-        const int shift = (s_clock / 30) % 14;
-        for (int side = -1; side <= 1; side += 2) {
-            for (int i = 0; i < 3; ++i) {
-                const int x0 = cx + side * (74 + shift + i * 3);
-                const int y0 = cy - 18 + i * 16;
-                Line(x0, y0, x0 + side * 14, y0 - 4, kWhite);
-            }
-        }
-        Drop(cx + 58, cy - 8, 2);
-    } else if (s_clip == Clip::Humid) {
-        for (int i = 0; i < 3; ++i) {
-            const int fall = (s_clock / 28 + i * 15) % 38;
-            Drop(cx + 66 + i * 7, cy - 34 + fall, 1);
-        }
-    } else if (s_clip == Clip::Dry) {
-        const int bob = Sin256(s_clock / 4) / 40;
-        Drop(cx + 18, cy + 32 + bob, 1);
-    } else if (s_clip == Clip::Sleep) {
-        const int rise = (s_ms % 2000) * 14 / 2000;
-        Zee(cx + 72, cy - 54 - rise, 6);
-        Zee(cx + 90, cy - 72 - rise * 4 / 5, 8);
-        Zee(cx + 106, cy - 90 - rise * 2 / 3, 10);
+void FillCell(int gx, int gy, uint16_t color) {
+    if (static_cast<unsigned>(gx) >= kMochiN || static_cast<unsigned>(gy) >= kMochiN) {
+        return;
     }
+    uint16_t* fb = display_fb();
+    const int x0 = kPixOrigin + gx * kPixScale;
+    const int y0 = kPixOrigin + gy * kPixScale;
+    for (int dy = 0; dy < kPixScale; ++dy) {
+        uint16_t* row = fb + (y0 + dy) * kScreenW + x0;
+        for (int dx = 0; dx < kPixScale; ++dx) {
+            row[dx] = color;
+        }
+    }
+}
+
+void BlitMochi(const char grid[kMochiN][kMochiN + 1]) {
+    for (int gy = 0; gy < kMochiN; ++gy) {
+        for (int gx = 0; gx < kMochiN; ++gx) {
+            const uint16_t color = PixColor(grid[gy][gx]);
+            if (color != 0) {
+                FillCell(gx, gy, color);
+            }
+        }
+    }
+}
+
+MochiFace FaceNow() {
+    if (s_clip == Clip::Sleep || s_clip == Clip::Nap) {
+        return MochiFace::Sleep;
+    }
+    if (s_clip == Clip::Yawn) {
+        return MochiFace::Yawn;
+    }
+    if (s_clip == Clip::Happy || s_clip == Clip::Heart || s_clip == Clip::Bounce || s_clip == Clip::Hop) {
+        return MochiFace::Happy;
+    }
+    if (s_clip == Clip::Surprised || s_clip == Clip::Loud) {
+        return MochiFace::Surprised;
+    }
+    if (s_clip == Clip::Curious || s_clip == Clip::Sprout) {
+        return MochiFace::Curious;
+    }
+    if (s_clip == Clip::Shy) {
+        return MochiFace::Shy;
+    }
+    if ((s_clock % 2200) < 180) {
+        return MochiFace::Blink;
+    }
+    return MochiFace::Idle;
+}
+
+int LeafBobNow() {
+    if (s_clip == Clip::Sprout) {
+        return ((s_clock / 180) & 1) != 0 ? -1 : 0;
+    }
+    return 0;
+}
+
+int HopNow() {
+    if (s_clip == Clip::Happy || s_clip == Clip::Heart || s_clip == Clip::Surprised) {
+        return -1;
+    }
+    if (s_clip == Clip::Hop || s_clip == Clip::Loud) {
+        const int raw_u = s_dur > 0 ? s_ms * 256 / s_dur : 0;
+        return raw_u < 160 ? -1 : 0;
+    }
+    if (s_clip == Clip::Bounce) {
+        return ((s_ms / 250) & 1) != 0 ? -1 : 0;
+    }
+    return 0;
+}
+
+void DrawExtras() {
+    if (s_clip == Clip::Heart) {
+        FillCell(28, 8, kPixHeart);
+        FillCell(30, 8, kPixHeart);
+        FillCell(27, 9, kPixHeart);
+        FillCell(28, 9, kPixHeart);
+        FillCell(29, 9, kPixHeart);
+        FillCell(30, 9, kPixHeart);
+        FillCell(31, 9, kPixHeart);
+        FillCell(28, 10, kPixHeart);
+        FillCell(29, 10, kPixHeart);
+        FillCell(30, 10, kPixHeart);
+        FillCell(29, 11, kPixHeart);
+    } else if (s_clip == Clip::Surprised || s_clip == Clip::Loud || s_clip == Clip::Hot) {
+        const int bob = (s_clock / 180) & 1;
+        FillCell(30, 12 + bob, kPixSweat);
+        FillCell(30, 13 + bob, kPixSweat);
+    } else if (s_clip == Clip::Humid) {
+        const int fall = (s_clock / 180) % 4;
+        FillCell(30, 10 + fall, kPixSweat);
+    } else if (s_clip == Clip::Dry) {
+        FillCell(30, 16, kPixSweat);
+    }
+}
+
+void DrawMochi() {
+    EnsureSkin();
+    char grid[kMochiN][kMochiN + 1];
+    mochi_pixel_compose(grid, FaceNow(), HopNow(), LeafBobNow());
+    BlitMochi(grid);
+    DrawExtras();
 }
 
 }  // namespace
@@ -1158,6 +926,27 @@ void mochi_live(float dt_sec, bool visible, bool entered) {
     Publish();
 }
 
+void mochi_skin(uint8_t* r, uint8_t* g, uint8_t* b) {
+    EnsureSkin();
+    const uint32_t ink = s_skin.load();
+    *r = static_cast<uint8_t>((ink >> 16) & 0xFF);
+    *g = static_cast<uint8_t>((ink >> 8) & 0xFF);
+    *b = static_cast<uint8_t>(ink & 0xFF);
+}
+
+void mochi_skin_apply(uint8_t r, uint8_t g, uint8_t b) {
+    const uint32_t ink = (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
+    s_skin.store(ink);
+    nvs_handle_t handle = 0;
+    if (nvs_open("mochi", NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    if (nvs_set_u32(handle, "skin", ink) == ESP_OK) {
+        nvs_commit(handle);
+    }
+    nvs_close(handle);
+}
+
 void mochi_status(MochiStatus* out) {
     if (out == nullptr) {
         return;
@@ -1180,7 +969,7 @@ void mochi_frame(float dt_sec, bool entered) {
     (void)entered;
     const int64_t t0 = esp_timer_get_time();
     std::memset(display_fb(), 0, kScreenW * kScreenH * sizeof(uint16_t));
-    Draw(MakePose());
+    DrawMochi();
     display_flush_full();
     const int draw_ms = static_cast<int>((esp_timer_get_time() - t0) / 1000);
     ++s_frames;

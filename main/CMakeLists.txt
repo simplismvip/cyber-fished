@@ -18,7 +18,6 @@ idf_component_register(
         "mic.cpp"
         "flame_scene.cpp"
         "campfire_fx.c"
-        "solar_scene.cpp"
         "firework_scene.cpp"
         "firefly_scene.cpp"
         "moon_scene.cpp"
@@ -56,7 +55,6 @@ idf_component_register(
         esp_netif
         esp_event
         lwip
-        esp_http_client
         esp_http_server
         mbedtls
 )

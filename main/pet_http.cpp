@@ -3,6 +3,7 @@
 #include "bars_scene.hpp"
 #include "count_scene.hpp"
 #include "firefly_scene.hpp"
+#include "gif_header.hpp"
 #include "flame_scene.hpp"
 #include "flower_scene.hpp"
 #include "mochi_scene.hpp"
@@ -145,7 +146,7 @@ constexpr char kPage[] =
     ".preview{display:grid;place-items:center}"
     ".device{position:relative;width:min(100% - 32px,360px);aspect-ratio:1;background:#000;border-radius:10px;overflow:hidden;"
     "box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),0 18px 40px rgba(0,0,0,.45)}"
-    "#prev{width:100%;height:100%;display:block}"
+    "#prev{width:100%;height:100%;display:block;background:#000}"
     ".device-idle{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#9aa3ad;"
     "background:repeating-linear-gradient(0deg,rgba(255,255,255,.03) 0 1px,transparent 1px 4px)}"
     ".device-idle.hide{display:none}"
@@ -163,7 +164,7 @@ constexpr char kPage[] =
     "#count label{display:block;margin-top:14px;color:#b7aa96;font-size:14px}"
     "#count input[type=text],#count input[type=number]{display:block;width:100%;box-sizing:border-box;margin-top:6px;"
     "padding:12px;border:0;border-radius:12px;background:#2a241e;color:#f3e6cf;font-size:18px}"
-    "#count input[type=color],#hue input[type=color],#bloom input[type=color],#swing input[type=color]{width:72px;height:40px;margin-top:8px;border:0;padding:0;background:transparent}"
+    "#count input[type=color],#hue input[type=color],#bloom input[type=color],#swing input[type=color],#mochi input[type=color]{width:72px;height:40px;margin-top:8px;border:0;padding:0;background:transparent}"
     "#count .pair{display:flex;gap:12px}"
     "#count .pair label{flex:1}"
     ".swatches{display:flex;gap:8px;margin-top:10px}"
@@ -275,7 +276,16 @@ constexpr char kPage[] =
     "<button onclick=\"act('poke')\">摸摸</button>"
     "<button onclick=\"act('hello')\">说说话</button>"
     "<button onclick=\"act('night')\">晚安</button>"
-    "<small>这个页面开着，就是你在它身边。连着摸会让它不好意思。</small></section>"
+    "<label>颜色<input id=skin type=color value='#F7C4C1'></label>"
+    "<div class=swatches>"
+    "<button type=button class=skin data-c='#F7C4C1' style='background:#F7C4C1'></button>"
+    "<button type=button class=skin data-c='#FFECC4' style='background:#FFECC4'></button>"
+    "<button type=button class=skin data-c='#C6E6D6' style='background:#C6E6D6'></button>"
+    "<button type=button class=skin data-c='#FFE08A' style='background:#FFE08A'></button>"
+    "<button type=button class=skin data-c='#FFFFFF' style='background:#FFFFFF'></button>"
+    "</div>"
+    "<button type=button class=save id=skin_save>用这个颜色</button>"
+    "<small>这个页面开着，就是你在它身边。连着摸会让它不好意思。边框跟着脸的颜色变深，深色会反过来提亮。</small></section>"
     "<section id=bloom hidden><h1>花朵</h1>"
     "<p class=line id=bloom_line>按月份换季节，天气大约一分钟换一次。</p>"
     "<button type=button id=bloom_auto>自动</button>"
@@ -377,6 +387,7 @@ constexpr char kPage[] =
     "if(enter&&(j.scene===3||j.scene===4))lookFill(j);"
     "if(enter&&j.scene===22)document.getElementById('bloom_ink').value='#'+(j.petal||'D62A30');"
     "if(j.scene===22)bloomFill(j);"
+    "if(enter&&j.scene===23)document.getElementById('skin').value='#'+(j.skin||'F7C4C1');"
     "if(enter&&j.scene===24)document.getElementById('swing_ink').value='#'+(j.trail||'8CBEFF');"
     "if(j.scene===24)swingFill(j)}).catch(fail).then(function(){pulling=false})}"
     "function fail(){var w=document.getElementById('who');if(w)w.textContent='没连上'}"
@@ -391,6 +402,15 @@ constexpr char kPage[] =
     "sense:+document.getElementById('tank_sense').value})}).then(function(){setTimeout(pull,350)}).catch(fail)}"
     "document.getElementById('tank_pellets').onchange=tankSave;"
     "document.getElementById('tank_sense').onchange=tankSave;"
+    "document.querySelectorAll('.skin').forEach(function(b){b.addEventListener('click',function(){"
+    "document.getElementById('skin').value=b.dataset.c})});"
+    "document.getElementById('skin_save').addEventListener('click',function(){"
+    "var color=document.getElementById('skin').value.replace('#','').toUpperCase();"
+    "document.getElementById('line').textContent='正在换颜色…';"
+    "fetch('/mochi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({color:color})})"
+    ".then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||'没换上');"
+    "document.getElementById('line').textContent='换好了，看屏幕。';pull()})})"
+    ".catch(function(e){document.getElementById('line').textContent=e.message||'没换上'})});"
     "function schedule(){var fishing=seen===0&&window.tankPlay&&window.tankPlay!=='idle';"
     "setTimeout(function(){if(pulling){schedule();return}if(seen===23)fetch('/here');"
     "pull().then(schedule).catch(function(){fail();schedule()})},fishing?300:2500)}"
@@ -408,13 +428,14 @@ constexpr char kPage[] =
     "fr.style.left=(f.l+phCrop.x*f.sc)+'px';fr.style.top=(f.t+phCrop.y*f.sc)+'px';"
     "fr.style.width=(phCrop.s*f.sc)+'px';fr.style.height=(phCrop.s*f.sc)+'px'}"
     "function phPreview(){phClamp();var c=document.getElementById('prev'),g=c.getContext('2d');"
+    "g.fillStyle='#000';g.fillRect(0,0,120,120);"
     "g.drawImage(phImg,phCrop.x,phCrop.y,phCrop.s,phCrop.s,0,0,120,120);"
     "var d=g.getImageData(0,0,120,120),p=d.data,gain=document.getElementById('gain').value/100,sum=0;"
     "for(var i=0;i<p.length;i+=4)sum+=0.299*p[i]+0.587*p[i+1]+0.114*p[i+2];"
     "var mean=sum/14400;"
     "for(var i=0;i<p.length;i+=4){var r=p[i]*gain+mean*(1-gain),gg=p[i+1]*gain+mean*(1-gain),b=p[i+2]*gain+mean*(1-gain);"
     "var y=0.299*r+0.587*gg+0.114*b;r=y*(1-gain)+r*gain;gg=y*(1-gain)+gg*gain;b=y*(1-gain)+b*gain;"
-    "p[i]=r<0?0:r>255?255:r;p[i+1]=gg<0?0:gg>255?255:gg;p[i+2]=b<0?0:b>255?255:b}"
+    "p[i]=r<0?0:r>255?255:r;p[i+1]=gg<0?0:gg>255?255:gg;p[i+2]=b<0?0:b>255?255:b;p[i+3]=255}"
     "g.putImageData(d,0,0);document.getElementById('idle').classList.add('hide');return d}"
     "function phPoint(e){var r=document.getElementById('vp').getBoundingClientRect(),t=e.touches?e.touches[0]:e;"
     "return {x:t.clientX-r.left,y:t.clientY-r.top}}"
@@ -726,19 +747,25 @@ esp_err_t StatusGet(httpd_req_t* req) {
         std::snprintf(temp, sizeof(temp), "%d", tank_care_temp_tenths());
         std::snprintf(humid, sizeof(humid), "%d", tank_care_humid());
     }
-    char body[1408];
+    uint8_t sr = 0;
+    uint8_t sg = 0;
+    uint8_t sb = 0;
+    mochi_skin(&sr, &sg, &sb);
+    char skin[8];
+    std::snprintf(skin, sizeof(skin), "%02X%02X%02X", sr, sg, sb);
+    char body[1600];
     std::snprintf(body, sizeof(body),
                   "{\"scene\":%u,\"name\":\"%s\",\"food\":%d,\"line\":\"%s\","
                   "\"energy\":%u,\"bond\":%u,\"social\":%u,\"company\":%u,\"asleep\":%u,"
                   "\"words\":\"%s\",\"color\":\"%s\",\"from\":%u,\"to\":%u,"
                   "\"flame\":\"%s\",\"ring\":\"%s\",\"mode\":%d,\"season\":%d,\"sky\":%d,\"petal\":\"%s\","
-                  "\"links\":%d,\"force\":%d,\"trail\":\"%s\","
+                  "\"links\":%d,\"force\":%d,\"trail\":\"%s\",\"skin\":\"%s\","
                   "\"health\":\"%s\",\"oxygen\":%d,\"fed_min\":%d,\"temp\":%s,\"humid\":%s,"
                   "\"climate\":\"%s\",\"air\":%d,\"hear\":\"%s\",\"pellets\":%d,\"sense\":\"%s\","
                   "\"fish\":%d,\"fish_max\":%d,\"play\":\"%s\",\"bite\":\"%s\"}",
                   scene, SceneLabel(scene), tank_food_count(), status.line, status.energy, status.bond,
                   status.social, status.company, status.asleep, cheer.words, color, cheer.from_n,
-                  cheer.to_n, flame, ring, grow, bloom_season, bloom_sky, petal, links, swing, trail,
+                  cheer.to_n, flame, ring, grow, bloom_season, bloom_sky, petal, links, swing, trail, skin,
                   tank_care_health(), tank_care_oxygen(), tank_care_fed_min(), temp, humid,
                   tank_care_climate(), tank_care_airing() ? 1 : 0, tank_care_hear(),
                   tank_care_pellets(), tank_care_sense_name(), tank_fish_count(), tank_fish_max(),
@@ -839,6 +866,42 @@ esp_err_t PendulumPost(httpd_req_t* req) {
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "格式不对");
     }
+    return SendOk(req);
+}
+
+esp_err_t MochiPost(httpd_req_t* req) {
+    if (req->content_len == 0 || req->content_len > 48) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    char buf[49] = {};
+    int got = 0;
+    const int need = static_cast<int>(req->content_len);
+    while (got < need) {
+        const int r = httpd_req_recv(req, buf + got, need - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        got += r;
+    }
+    buf[got] = 0;
+    char color[8] = {};
+    if (!GrabQuoted(buf, "color", color, sizeof(color))) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    if (!ParseColor(color, &r, &g, &b)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "颜色不对");
+    }
+    mochi_skin_apply(r, g, b);
     return SendOk(req);
 }
 
@@ -1139,41 +1202,73 @@ esp_err_t FlamePost(httpd_req_t* req) { return InkPost(req, true); }
 esp_err_t BarsPost(httpd_req_t* req) { return InkPost(req, false); }
 
 esp_err_t GifPost(httpd_req_t* req) {
-    if (req->content_len < 4 + 30 * 30 * 2 || req->content_len > 4 + 12 * 30 * 30 * 2) {
+    if (req->content_len < static_cast<size_t>(GifUploadBytes(1)) ||
+        req->content_len > static_cast<size_t>(GifUploadBytes(kGifMaxFrames))) {
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "尺寸不对");
     }
-    const int len = static_cast<int>(req->content_len);
-    uint8_t* blob = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(len)));
-    if (blob == nullptr) {
-        httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "内存不够");
-    }
+    uint8_t head[4] = {};
     int got = 0;
     int timeouts = 0;
-    while (got < len) {
-        int chunk = len - got;
-        if (chunk > 4096) {
-            chunk = 4096;
-        }
-        const int r = httpd_req_recv(req, reinterpret_cast<char*>(blob + got), chunk);
+    while (got < 4) {
+        const int r = httpd_req_recv(req, reinterpret_cast<char*>(head + got), 4 - got);
         if (r == HTTPD_SOCK_ERR_TIMEOUT) {
             if (++timeouts > 30) {
-                std::free(blob);
                 httpd_resp_set_status(req, "408 Request Timeout");
                 return httpd_resp_sendstr(req, "没传完");
             }
             continue;
         }
         if (r <= 0) {
-            std::free(blob);
             httpd_resp_set_status(req, "400 Bad Request");
             return httpd_resp_sendstr(req, "没传完");
         }
         timeouts = 0;
         got += r;
     }
-    if (!firefly_commit_upload(blob, len)) {
+    const int frames = head[0] | (head[1] << 8);
+    const int delay = head[2] | (head[3] << 8);
+    if (!GifFramesOk(frames) || req->content_len != static_cast<size_t>(GifUploadBytes(frames))) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "尺寸不对");
+    }
+    if (!firefly_store_begin(frames, delay)) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "没写上");
+    }
+    uint8_t chunk[1024];
+    const int need = frames * kGifFrameBytes;
+    got = 0;
+    timeouts = 0;
+    while (got < need) {
+        int want = need - got;
+        if (want > static_cast<int>(sizeof(chunk))) {
+            want = static_cast<int>(sizeof(chunk));
+        }
+        const int r = httpd_req_recv(req, reinterpret_cast<char*>(chunk), want);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > 30) {
+                firefly_store_abort();
+                httpd_resp_set_status(req, "408 Request Timeout");
+                return httpd_resp_sendstr(req, "没传完");
+            }
+            continue;
+        }
+        if (r <= 0) {
+            firefly_store_abort();
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        timeouts = 0;
+        if (!firefly_store_write(static_cast<size_t>(got), chunk, static_cast<size_t>(r))) {
+            firefly_store_abort();
+            httpd_resp_set_status(req, "409 Conflict");
+            return httpd_resp_sendstr(req, "没写上");
+        }
+        got += r;
+    }
+    if (!firefly_store_finish()) {
+        firefly_store_abort();
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_sendstr(req, "没写上");
     }
@@ -1181,30 +1276,28 @@ esp_err_t GifPost(httpd_req_t* req) {
 }
 
 esp_err_t PhotoPost(httpd_req_t* req) {
-    constexpr int kHeader = 12;
     constexpr int kBytes = 120 * 120 * 2;
     if (req->content_len != static_cast<size_t>(kBytes)) {
         ESP_LOGW(kTag, "照片长度 %u", static_cast<unsigned>(req->content_len));
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "尺寸不对");
     }
-    uint8_t* blob = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(kHeader + kBytes)));
-    if (blob == nullptr) {
-        ESP_LOGE(kTag, "照片缓冲分配失败");
-        httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "内存不够");
+    if (!photo_store_begin()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "没写上");
     }
+    uint8_t chunk[1024];
     int got = 0;
     int timeouts = 0;
     while (got < kBytes) {
-        int chunk = kBytes - got;
-        if (chunk > 4096) {
-            chunk = 4096;
+        int want = kBytes - got;
+        if (want > static_cast<int>(sizeof(chunk))) {
+            want = static_cast<int>(sizeof(chunk));
         }
-        const int r = httpd_req_recv(req, reinterpret_cast<char*>(blob + kHeader + got), chunk);
+        const int r = httpd_req_recv(req, reinterpret_cast<char*>(chunk), want);
         if (r == HTTPD_SOCK_ERR_TIMEOUT) {
             if (++timeouts > 30) {
-                std::free(blob);
+                photo_store_abort();
                 httpd_resp_set_status(req, "408 Request Timeout");
                 return httpd_resp_sendstr(req, "没传完");
             }
@@ -1212,15 +1305,21 @@ esp_err_t PhotoPost(httpd_req_t* req) {
         }
         if (r <= 0) {
             ESP_LOGW(kTag, "照片接收中断 %d，已有 %d", r, got);
-            std::free(blob);
+            photo_store_abort();
             httpd_resp_set_status(req, "400 Bad Request");
             return httpd_resp_sendstr(req, "没传完");
         }
         timeouts = 0;
+        if (!photo_store_write(static_cast<size_t>(got), chunk, static_cast<size_t>(r))) {
+            photo_store_abort();
+            httpd_resp_set_status(req, "409 Conflict");
+            return httpd_resp_sendstr(req, "没写上");
+        }
         got += r;
     }
     ESP_LOGI(kTag, "照片已收满 %d", got);
-    if (!photo_commit_upload(blob)) {
+    if (!photo_store_finish()) {
+        photo_store_abort();
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_sendstr(req, "没写上");
     }
@@ -1235,7 +1334,7 @@ bool StartServer() {
     config.server_port = 80;
     config.max_open_sockets = 7;
     config.send_wait_timeout = 10;
-    config.max_uri_handlers = 18;
+    config.max_uri_handlers = 19;
     config.lru_purge_enable = true;
     config.stack_size = 6144;
     config.recv_wait_timeout = 15;
@@ -1280,6 +1379,8 @@ bool StartServer() {
         .uri = "/tank", .method = HTTP_POST, .handler = TankPost, .user_ctx = nullptr};
     const httpd_uri_t fish = {
         .uri = "/fish", .method = HTTP_POST, .handler = FishPost, .user_ctx = nullptr};
+    const httpd_uri_t mochi = {
+        .uri = "/mochi", .method = HTTP_POST, .handler = MochiPost, .user_ctx = nullptr};
     httpd_register_uri_handler(s_server, &root);
     httpd_register_uri_handler(s_server, &here);
     httpd_register_uri_handler(s_server, &status);
@@ -1298,6 +1399,7 @@ bool StartServer() {
     httpd_register_uri_handler(s_server, &air);
     httpd_register_uri_handler(s_server, &tank);
     httpd_register_uri_handler(s_server, &fish);
+    httpd_register_uri_handler(s_server, &mochi);
 
     char ip[16] = {};
     if (wifi_ip(ip, sizeof(ip))) {
