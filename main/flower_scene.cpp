@@ -96,6 +96,7 @@ std::atomic<int> s_need_roll{1};
 int s_spin = 0;
 int s_age_ms = 0;
 int s_ms = 0;
+int s_blade_ms = 0;
 bool s_slow = false;
 
 int SkyCount(int season) { return season == kWinter ? 4 : 5; }
@@ -354,74 +355,11 @@ int HillY(int x) {
     return 198 + Sin256(x * 2) / 32;
 }
 
-void DrawSky(int season, int sky, bool flash) {
-    uint8_t tr = 96;
-    uint8_t tg = 150;
-    uint8_t tb = 196;
-    uint8_t br = 10;
-    uint8_t bg = 18;
-    uint8_t bb = 36;
-    if (season == kWinter) {
-        tr = 168;
-        tg = 182;
-        tb = 190;
-        br = 46;
-        bg = 58;
-        bb = 72;
-    } else if (season == kAutumn) {
-        tr = 118;
-        tg = 124;
-        tb = 138;
-        br = 28;
-        bg = 30;
-        bb = 42;
-    } else if (season == kSummer && sky == kClear) {
-        tr = 72;
-        tg = 168;
-        tb = 230;
-        br = 12;
-        bg = 48;
-        bb = 96;
-    } else if (sky == kCloud) {
-        tr = 132;
-        tg = 146;
-        tb = 158;
-        br = 36;
-        bg = 44;
-        bb = 56;
-    } else if (sky == kWet || sky == kThunder) {
-        tr = 64;
-        tg = 78;
-        tb = 96;
-        br = 16;
-        bg = 20;
-        bb = 30;
-    } else if (sky == kWind) {
-        tr = 120;
-        tg = 156;
-        tb = 186;
-        br = 22;
-        bg = 34;
-        bb = 52;
-    }
-    if (flash) {
-        tr = static_cast<uint8_t>(tr + 140 > 255 ? 255 : tr + 140);
-        tg = static_cast<uint8_t>(tg + 140 > 255 ? 255 : tg + 140);
-        tb = static_cast<uint8_t>(tb + 140 > 255 ? 255 : tb + 140);
-        br = static_cast<uint8_t>(br + 80 > 255 ? 255 : br + 80);
-        bg = static_cast<uint8_t>(bg + 80 > 255 ? 255 : bg + 80);
-        bb = static_cast<uint8_t>(bb + 80 > 255 ? 255 : bb + 80);
-    }
+void DrawSky(bool flash) {
+    const uint16_t color = flash ? Rgb565(36, 40, 48) : 0;
     uint16_t* fb = display_fb();
-    for (int y = 0; y < kScreenH; ++y) {
-        const int r = tr + (br - tr) * y / (kScreenH - 1);
-        const int g = tg + (bg - tg) * y / (kScreenH - 1);
-        const int b = tb + (bb - tb) * y / (kScreenH - 1);
-        const uint16_t color = Rgb565(static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b));
-        uint16_t* row = fb + y * kScreenW;
-        for (int x = 0; x < kScreenW; ++x) {
-            row[x] = color;
-        }
+    for (int i = 0; i < kScreenW * kScreenH; ++i) {
+        fb[i] = color;
     }
 }
 
@@ -436,25 +374,64 @@ void DrawSun(int spin, bool bright, int body) {
         const int s = Sin256(ang);
         const int x0 = kCx + c * (body + 2) / 127;
         const int y0 = kCy + s * (body + 2) / 127;
-        const int x1 = kCx + c * (body + 10) / 127;
-        const int y1 = kCy + s * (body + 10) / 127;
-        for (int step = 0; step <= 10; ++step) {
-            Plot(x0 + (x1 - x0) * step / 10, y0 + (y1 - y0) * step / 10, ray);
+        const int x1 = kCx + c * (body + 7) / 127;
+        const int y1 = kCy + s * (body + 7) / 127;
+        for (int step = 0; step <= 6; ++step) {
+            const int x = x0 + (x1 - x0) * step / 6;
+            const int y = y0 + (y1 - y0) * step / 6;
+            Plot(x, y, ray);
+            Plot(x + 1, y, ray);
+            Plot(x, y + 1, ray);
         }
     }
     EllSway(kCx, kCy, body, body, core, kCy, 1, 0, 0);
 }
 
+void DrawCloud(int x, int y, uint16_t body, uint16_t shade, uint16_t light) {
+    FillEll(x, y + 4, 24, 8, shade, 0);
+    FillEll(x - 16, y + 3, 13, 8, shade, 0);
+    FillEll(x + 16, y + 3, 14, 8, shade, 0);
+    FillEll(x, y, 22, 11, body, 0);
+    FillEll(x - 15, y + 1, 12, 9, body, 0);
+    FillEll(x + 15, y + 1, 13, 9, body, 0);
+    FillEll(x - 4, y - 8, 13, 10, body, 0);
+    FillEll(x + 9, y - 6, 10, 8, body, 0);
+    FillEll(x - 3, y - 9, 7, 4, light, 0);
+}
+
+void DrawFarCloud(int x, int y, uint16_t body, uint16_t shade) {
+    FillEll(x, y + 2, 12, 4, shade, 0);
+    FillEll(x, y, 11, 6, body, 0);
+    FillEll(x - 8, y + 1, 7, 5, body, 0);
+    FillEll(x + 8, y + 1, 7, 5, body, 0);
+    FillEll(x - 2, y - 4, 7, 5, body, 0);
+}
+
+void DrawFarClouds(int sky, int shift) {
+    const uint16_t body = (sky == kWet || sky == kThunder) ? Rgb565(78, 88, 102) : Rgb565(168, 180, 192);
+    const uint16_t shade = (sky == kWet || sky == kThunder) ? Rgb565(52, 60, 72) : Rgb565(120, 132, 146);
+    const int speed = sky == kWind ? 2 : 1;
+    int x = 48 + shift * speed;
+    x = (x % 300 + 300) % 300 - 40;
+    DrawFarCloud(x, 82, body, shade);
+}
+
 void DrawClouds(int sky, int shift) {
-    const uint16_t color = (sky == kWet || sky == kThunder) ? Rgb565(88, 100, 116)
-                           : sky == kWind                   ? Rgb565(158, 170, 182)
-                                                            : Rgb565(186, 198, 208);
+    const uint16_t body = (sky == kWet || sky == kThunder) ? Rgb565(96, 108, 124)
+                          : sky == kWind                   ? Rgb565(176, 188, 200)
+                                                           : Rgb565(214, 222, 230);
+    const uint16_t shade = (sky == kWet || sky == kThunder) ? Rgb565(62, 72, 86)
+                           : sky == kWind                   ? Rgb565(132, 146, 160)
+                                                            : Rgb565(168, 180, 192);
+    const uint16_t light = (sky == kWet || sky == kThunder) ? Rgb565(132, 144, 158)
+                           : sky == kWind                   ? Rgb565(214, 222, 230)
+                                                            : Rgb565(242, 246, 250);
     const int speed = sky == kWind ? 3 : 1;
-    const int blob[3][4] = {{36, 36, 28, 10}, {108, 28, 36, 12}, {186, 40, 26, 9}};
+    const int blob[3][2] = {{42, 56}, {118, 50}, {176, 48}};
     for (int i = 0; i < 3; ++i) {
-        int x = blob[i][0] + shift * speed + i * 20;
-        x = (x % 300 + 300) % 300 - 30;
-        FillEll(x, blob[i][1], blob[i][2], blob[i][3], color, 0);
+        int x = blob[i][0] + shift * speed + i * 18;
+        x = (x % 320 + 320) % 320 - 40;
+        DrawCloud(x, blob[i][1], body, shade, light);
     }
 }
 
@@ -469,28 +446,34 @@ void DrawGround(int season) {
     }
 }
 
-void DrawTree(int season, int phase, int amp) {
-    const Pal& pal = kPal[season];
-    constexpr int kW = 84;
-    constexpr int kH = 96;
-    const int x = 8;
-    const int y = HillY(28) - kH + 6;
-    const int cx = x + kW * 48 / 100;
-    const int root = y + kH - 1;
-    if (season == kWinter) {
-        EllSway(cx, y + kH * 72 / 100, 2, kH * 30 / 100, pal.trunk, root, kH, phase, amp);
-        const int limb[5][3] = {{-2, 46, 175}, {2, 38, 210}, {0, 32, 188}, {-8, 40, 160}, {7, 44, 220}};
-        for (const auto& arm : limb) {
-            RotSway(cx + arm[0], y + kH * arm[1] / 100, 14, 2, arm[2], pal.trunk, root, kH, phase, amp);
-            RotSway(cx + arm[0] - 2, y + kH * arm[1] / 100 - 3, 2, 2, arm[2], Rgb565(236, 242, 246), root, kH, phase, amp);
-        }
-        return;
+void DrawBlade(int cx, int cy, int ang, int len, uint16_t color) {
+    const int c = Cos256(ang);
+    const int s = Sin256(ang);
+    for (int i = 3; i <= len; ++i) {
+        const int x = cx + c * i / 127;
+        const int y = cy + s * i / 127;
+        Plot(x, y, color);
+        Plot(x + 1, y, color);
+        Plot(x, y + 1, color);
     }
-    EllSway(cx, y + kH * 36 / 100, kW * 30 / 100, kH * 24 / 100, pal.canopy, root, kH, phase, amp);
-    EllSway(cx - kW * 14 / 100, y + kH * 46 / 100, kW * 20 / 100, kH * 16 / 100, pal.canopy, root, kH, phase, amp);
-    EllSway(cx + kW * 12 / 100, y + kH * 44 / 100, kW * 18 / 100, kH * 15 / 100, pal.canopy_hi, root, kH, phase, amp);
-    EllSway(cx, y + kH * 28 / 100, kW * 16 / 100, kH * 14 / 100, pal.canopy_hi, root, kH, phase, amp);
-    EllSway(cx, y + kH * 78 / 100, kW * 45 / 1000 + 2, kH * 22 / 100, pal.trunk, root, kH, phase, amp);
+}
+
+void DrawTurbine(int season, int spin) {
+    const int base_x = 36;
+    const int base_y = HillY(base_x) + 2;
+    const int hub_y = base_y - 78;
+    const uint16_t tower = season == kWinter ? Rgb565(196, 206, 214) : Rgb565(214, 222, 228);
+    const uint16_t blade = season == kWinter ? Rgb565(226, 232, 236) : Rgb565(236, 242, 246);
+    const uint16_t hub = Rgb565(168, 176, 184);
+    for (int y = hub_y; y <= base_y; ++y) {
+        const int half = 1 + (y - hub_y) / 28;
+        Span(y, base_x - half, base_x + half, tower);
+    }
+    FillEll(base_x + 5, hub_y, 6, 4, tower, 0);
+    for (int i = 0; i < 3; ++i) {
+        DrawBlade(base_x, hub_y, spin + i * 85, 28, blade);
+    }
+    FillEll(base_x, hub_y, 3, 3, hub, 0);
 }
 
 void DrawFlower(int left, int top, int box_w, int box_h, int phase, int amp, const Pal& pal, bool far) {
@@ -717,12 +700,14 @@ void flower_frame(float dt_sec) {
     Resolve(dt_ms, season, sky, gust);
     const bool flash = sky == kThunder && ((s_ms / 80) % 8) < 2;
     const int64_t t0 = esp_timer_get_time();
-    DrawSky(season, sky, flash);
+    DrawSky(flash);
+    DrawFarClouds(sky, s_ms / (sky == kWind ? 80 : 220));
+    const int sun_spin = ((s_ms / 80) << 2) & 255;
     if (sky == kClear) {
-        DrawSun(s_ms / 80, true, season == kSummer ? 12 : 10);
+        DrawSun(sun_spin, true, season == kSummer ? 18 : 16);
     } else if (sky == kCloud) {
+        DrawSun(sun_spin, false, 15);
         DrawClouds(sky, s_ms / 140);
-        DrawSun(s_ms / 80, false, 9);
     } else if (sky == kWind) {
         DrawClouds(sky, s_ms / 40);
     } else if (sky == kWet || sky == kThunder) {
@@ -730,7 +715,8 @@ void flower_frame(float dt_sec) {
     }
     DrawGround(season);
     const Pal& pal = kPal[season];
-    DrawTree(season, (s_ms * 40 / 1000) & 255, 3 * gust / 256);
+    s_blade_ms = (s_blade_ms + dt_ms * gust) % (14000 * 64);
+    DrawTurbine(season, ((s_blade_ms / 14000) << 2) & 255);
     const int far_x = 176;
     const int far_h = 72;
     const int far_y = HillY(far_x + 27) - far_h + 24;

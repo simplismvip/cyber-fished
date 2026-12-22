@@ -1,6 +1,8 @@
 #include "pet_http.hpp"
 
 #include "bars_scene.hpp"
+#include "clock_scene.hpp"
+#include "shift_scene.hpp"
 #include "count_scene.hpp"
 #include "firefly_scene.hpp"
 #include "gif_header.hpp"
@@ -51,7 +53,7 @@ const char* SceneLabel(uint8_t scene) {
         case 7:
             return "动图";
         case 8:
-            return "月相";
+            return "太阳系";
         case 9:
             return "蒲公英";
         case 10:
@@ -82,6 +84,8 @@ const char* SceneLabel(uint8_t scene) {
             return "团子";
         case 24:
             return "摆";
+        case 25:
+            return "下班";
         default:
             return "画面";
     }
@@ -169,14 +173,21 @@ constexpr char kPage[] =
     "#count .pair label{flex:1}"
     ".swatches{display:flex;gap:8px;margin-top:10px}"
     ".swatches button{width:36px;height:36px;margin:0;padding:0;border-radius:50%;border:2px solid #3a3228}"
-    "#count>button.save,#hue>button.save,#bloom button.save,#swing button.save,#reel button.save,#reel label.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;text-align:center;box-sizing:border-box;"
+    "#count>button.save,#hue>button.save,#bloom button.save,#swing button.save,#clock button.save,#reel button.save,#reel label.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;text-align:center;box-sizing:border-box;"
     "border-radius:14px;background:#f3e6cf;color:#2a2118}"
     ".poster{margin-top:16px;height:148px;border-radius:14px;background:#000;display:flex;flex-direction:column;"
     "align-items:center;justify-content:center;gap:2px}"
     ".poster b{font-family:Arial Rounded MT Bold,Arial,sans-serif;font-size:28px;line-height:1.05}"
     ".blob{margin-top:16px;height:168px;border-radius:14px;background:#1a100c}"
-    "#bloom h2,#swing h2{margin:22px 0 0;font-size:15px;font-weight:600;color:#f3e6cf}"
-    "#bloom label,#swing label{display:block;margin-top:12px;color:#b7aa96;font-size:14px}"
+    "#bloom h2,#swing h2,#clock h2,#shift h2{margin:22px 0 0;font-size:15px;font-weight:600;color:#f3e6cf}"
+    "#bloom label,#swing label,#clock label,#shift label{display:block;margin-top:12px;color:#b7aa96;font-size:14px}"
+    "#clock input[type=range]{display:block;width:100%;margin-top:8px;accent-color:#ff5d8f}"
+    "#shift .days{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}"
+    "#shift .days button{width:40px;height:40px;border:0;border-radius:10px;background:#3a3128;color:#f3e6cf}"
+    "#shift .days button.on{background:#f3e6cf;color:#2a2118}"
+    "#shift input[type=time]{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:12px;border:0;border-radius:10px;background:#2a241e;color:#f3e6cf;font-size:16px}"
+    "#shift button.save{display:block;width:100%;margin-top:14px;padding:16px;font-size:18px;border:0;border-radius:14px;background:#f3e6cf;color:#2a2118;text-align:center;box-sizing:border-box}"
+    "#clock .swatches button.on{border-color:#f3e6cf}"
     "#bloom_auto{display:block;width:100%;margin-top:4px;padding:16px;font-size:18px;border:0;border-radius:14px;"
     "background:#2a241e;color:#f3e6cf}"
     "#bloom_auto.on{background:#f3e6cf;color:#2a2118}"
@@ -326,11 +337,35 @@ constexpr char kPage[] =
     "<input id=reel_file type=file accept='image/gif,.gif'>"
     "<button type=button class=save id=reel_send disabled>交给板子</button>"
     "<small>长宽不一就居中裁成正方形，再收成 30×30。最多 12 帧。</small></section>"
+    "<section id=clock hidden><h1>钟表</h1>"
+    "<p class=line id=clock_line>粒子跟着声音动。主题、抖动和灵敏度可以改。</p>"
+    "<h2>主题</h2>"
+    "<div class=swatches id=clock_theme>"
+    "<button type=button class=clocksw data-t=0 style='background:linear-gradient(135deg,#ffe9d2 50%,#ff5d8f 50%)'></button>"
+    "<button type=button class=clocksw data-t=1 style='background:linear-gradient(135deg,#eaffe2 50%,#37e0a0 50%)'></button>"
+    "<button type=button class=clocksw data-t=2 style='background:linear-gradient(135deg,#e6ecff 50%,#5d8bff 50%)'></button>"
+    "<button type=button class=clocksw data-t=3 style='background:linear-gradient(135deg,#ffe6c2 50%,#ff7a4d 50%)'></button>"
+    "</div>"
+    "<label>抖动幅度 <b id=clock_amp_n>5</b><input id=clock_amp type=range min=0 max=10 value=5></label>"
+    "<label>灵敏度 <b id=clock_gain_n>100</b><input id=clock_gain type=range min=50 max=200 value=100></label>"
+    "<button type=button class=save id=clock_save>用这组</button>"
+    "<small>有麦克风时跟着声音走。没有麦克风时，粒子自己打着拍子。</small></section>"
+    "<section id=shift hidden><h1>下班</h1>"
+    "<p class=line id=shift_line>亮的是上班，暗的是休息。上下班时间也可以改。</p>"
+    "<h2>上班日</h2>"
+    "<div class=days id=shift_days>"
+    "<button type=button data-d=0>一</button><button type=button data-d=1>二</button>"
+    "<button type=button data-d=2>三</button><button type=button data-d=3>四</button>"
+    "<button type=button data-d=4>五</button><button type=button data-d=5>六</button>"
+    "<button type=button data-d=6>日</button></div>"
+    "<label>上班时间<input id=shift_on type=time value='09:00'></label>"
+    "<label>下班时间<input id=shift_off type=time value='18:00'></label>"
+    "<button type=button class=save id=shift_save>用这组</button></section>"
     "<section id=other hidden><h1 id=other_name>画面</h1>"
     "<p class=line>这个画面看着就好。要改的时候，短按换到鱼缸、庆祝、照片、篝火、律动或团子。</p></section>"
     "</main><script>"
     "var seen=-1;"
-    "function show(id){['tank','count','photo','hue','mochi','bloom','swing','reel','other'].forEach(function(n){"
+    "function show(id){['tank','count','photo','hue','mochi','bloom','swing','reel','clock','shift','other'].forEach(function(n){"
     "document.getElementById(n).hidden=n!==id})}"
     "function paint(j){"
     "document.body.className=j.scene===15?'photo':'';"
@@ -370,6 +405,8 @@ constexpr char kPage[] =
     "else if(j.scene===22){show('bloom')}"
     "else if(j.scene===24){show('swing')}"
     "else if(j.scene===7){show('reel')}"
+    "else if(j.scene===11){show('clock')}"
+    "else if(j.scene===25){show('shift')}"
     "else if(j.scene===23){show('mochi');"
     "document.getElementById('line').textContent=j.line;"
     "document.getElementById('who').textContent=j.asleep?'在睡觉':(j.company?'你在身边':'自己待着');"
@@ -389,7 +426,9 @@ constexpr char kPage[] =
     "if(j.scene===22)bloomFill(j);"
     "if(enter&&j.scene===23)document.getElementById('skin').value='#'+(j.skin||'F7C4C1');"
     "if(enter&&j.scene===24)document.getElementById('swing_ink').value='#'+(j.trail||'8CBEFF');"
-    "if(j.scene===24)swingFill(j)}).catch(fail).then(function(){pulling=false})}"
+    "if(j.scene===24)swingFill(j);"
+    "if(j.scene===11)clockFill(j);"
+    "if(j.scene===25)shiftFill(j)}).catch(fail).then(function(){pulling=false})}"
     "function fail(){var w=document.getElementById('who');if(w)w.textContent='没连上'}"
     "function act(n){fetch('/'+n,{method:'POST'}).then(function(){setTimeout(pull,350)}).catch(fail)}"
     "function airNow(){fetch('/air',{method:'POST'}).then(function(){setTimeout(pull,350)}).catch(fail)}"
@@ -595,6 +634,51 @@ constexpr char kPage[] =
     "document.getElementById('swing_save').addEventListener('click',function(){"
     "var color=document.getElementById('swing_ink').value.replace('#','').toUpperCase();"
     "swingSend({color:color},'正在换颜色…')});"
+    "function clockFill(j){"
+    "var theme=j.theme|0;if(theme<0||theme>3)theme=0;"
+    "var amp=j.amp|0;if(amp<0||amp>10)amp=5;"
+    "var gain=j.gain|0;if(gain<50||gain>200)gain=100;"
+    "document.getElementById('clock_amp').value=amp;"
+    "document.getElementById('clock_gain').value=gain;"
+    "document.getElementById('clock_amp_n').textContent=amp;"
+    "document.getElementById('clock_gain_n').textContent=gain;"
+    "document.querySelectorAll('.clocksw').forEach(function(b){b.className=b.className.replace(/\\bon\\b/,'').trim();"
+    "if((b.dataset.t|0)===theme)b.className+=' on'})}"
+    "function clockSend(){"
+    "var theme=0;document.querySelectorAll('.clocksw').forEach(function(b){if(/\\bon\\b/.test(b.className))theme=b.dataset.t|0});"
+    "var amp=document.getElementById('clock_amp').value|0;"
+    "var gain=document.getElementById('clock_gain').value|0;"
+    "document.getElementById('clock_line').textContent='正在换上…';"
+    "fetch('/clock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({theme:theme,amp:amp,gain:gain})})"
+    ".then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||'没换上');"
+    "document.getElementById('clock_line').textContent='换好了，看屏幕。';pull()})})"
+    ".catch(function(e){document.getElementById('clock_line').textContent=e.message||'没换上'})}"
+    "document.querySelectorAll('.clocksw').forEach(function(b){b.addEventListener('click',function(){"
+    "document.querySelectorAll('.clocksw').forEach(function(o){o.className=o.className.replace(/\\bon\\b/,'').trim()});"
+    "b.className+=' on';clockSend()})});"
+    "document.getElementById('clock_amp').addEventListener('input',function(){"
+    "document.getElementById('clock_amp_n').textContent=this.value});"
+    "document.getElementById('clock_gain').addEventListener('input',function(){"
+    "document.getElementById('clock_gain_n').textContent=this.value});"
+    "document.getElementById('clock_save').addEventListener('click',clockSend);"
+    "function shiftFill(j){"
+    "var days=j.days|0;"
+    "document.querySelectorAll('#shift_days button').forEach(function(b){"
+    "b.className=(days&(1<<(b.dataset.d|0)))?'on':''});"
+    "if(j.on)document.getElementById('shift_on').value=j.on;"
+    "if(j.off)document.getElementById('shift_off').value=j.off}"
+    "document.querySelectorAll('#shift_days button').forEach(function(b){b.addEventListener('click',function(){"
+    "b.className=b.className==='on'?'':'on'})});"
+    "document.getElementById('shift_save').addEventListener('click',function(){"
+    "var days=0;document.querySelectorAll('#shift_days button').forEach(function(b){if(b.className==='on')days|=1<<(b.dataset.d|0)});"
+    "var on=document.getElementById('shift_on').value;var off=document.getElementById('shift_off').value;"
+    "if(!days){document.getElementById('shift_line').textContent='至少留一天上班';return}"
+    "if(!on||!off||off<=on){document.getElementById('shift_line').textContent='下班要晚于上班';return}"
+    "document.getElementById('shift_line').textContent='正在换上…';"
+    "fetch('/shift',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({days:days,on:on,off:off})})"
+    ".then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||'没换上');"
+    "document.getElementById('shift_line').textContent='换好了，看屏幕。';pull()})})"
+    ".catch(function(e){document.getElementById('shift_line').textContent=e.message||'没换上'})});"
     "var reelFrames=[],reelDelay=90,reelTimer=0,reelAt=0;"
     "function reelSay(t){document.getElementById('reel_line').textContent=t}"
     "function gifLzw(min,data,count){var out=new Uint8Array(count),bit=0;"
@@ -753,7 +837,15 @@ esp_err_t StatusGet(httpd_req_t* req) {
     mochi_skin(&sr, &sg, &sb);
     char skin[8];
     std::snprintf(skin, sizeof(skin), "%02X%02X%02X", sr, sg, sb);
-    char body[1600];
+    uint8_t theme = 0;
+    uint8_t amp = 5;
+    uint8_t gain = 100;
+    clock_status(&theme, &amp, &gain);
+    uint8_t shift_days = 31;
+    char shift_on[8] = "09:00";
+    char shift_off[8] = "18:00";
+    shift_status(&shift_days, shift_on, sizeof(shift_on), shift_off, sizeof(shift_off));
+    char body[1800];
     std::snprintf(body, sizeof(body),
                   "{\"scene\":%u,\"name\":\"%s\",\"food\":%d,\"line\":\"%s\","
                   "\"energy\":%u,\"bond\":%u,\"social\":%u,\"company\":%u,\"asleep\":%u,"
@@ -762,14 +854,16 @@ esp_err_t StatusGet(httpd_req_t* req) {
                   "\"links\":%d,\"force\":%d,\"trail\":\"%s\",\"skin\":\"%s\","
                   "\"health\":\"%s\",\"oxygen\":%d,\"fed_min\":%d,\"temp\":%s,\"humid\":%s,"
                   "\"climate\":\"%s\",\"air\":%d,\"hear\":\"%s\",\"pellets\":%d,\"sense\":\"%s\","
-                  "\"fish\":%d,\"fish_max\":%d,\"play\":\"%s\",\"bite\":\"%s\"}",
+                  "\"fish\":%d,\"fish_max\":%d,\"play\":\"%s\",\"bite\":\"%s\","
+                  "\"theme\":%u,\"amp\":%u,\"gain\":%u,"
+                  "\"days\":%u,\"on\":\"%s\",\"off\":\"%s\"}",
                   scene, SceneLabel(scene), tank_food_count(), status.line, status.energy, status.bond,
                   status.social, status.company, status.asleep, cheer.words, color, cheer.from_n,
                   cheer.to_n, flame, ring, grow, bloom_season, bloom_sky, petal, links, swing, trail, skin,
                   tank_care_health(), tank_care_oxygen(), tank_care_fed_min(), temp, humid,
                   tank_care_climate(), tank_care_airing() ? 1 : 0, tank_care_hear(),
                   tank_care_pellets(), tank_care_sense_name(), tank_fish_count(), tank_fish_max(),
-                  tank_play_name(), tank_bite_name());
+                  tank_play_name(), tank_bite_name(), theme, amp, gain, shift_days, shift_on, shift_off);
     httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, body);
@@ -1201,6 +1295,82 @@ esp_err_t FlamePost(httpd_req_t* req) { return InkPost(req, true); }
 
 esp_err_t BarsPost(httpd_req_t* req) { return InkPost(req, false); }
 
+esp_err_t ClockPost(httpd_req_t* req) {
+    if (req->content_len == 0 || req->content_len > 64) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    char buf[65] = {};
+    int got = 0;
+    const int need = static_cast<int>(req->content_len);
+    while (got < need) {
+        const int n = httpd_req_recv(req, buf + got, need - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        got += n;
+    }
+    buf[got] = 0;
+    int theme = GrabNum(buf, "theme", 0);
+    int amp = GrabNum(buf, "amp", 5);
+    int gain = GrabNum(buf, "gain", 100);
+    if (theme < 0) {
+        theme = 0;
+    }
+    if (theme > 3) {
+        theme = 3;
+    }
+    if (amp < 0) {
+        amp = 0;
+    }
+    if (amp > 10) {
+        amp = 10;
+    }
+    if (gain < 50) {
+        gain = 50;
+    }
+    if (gain > 200) {
+        gain = 200;
+    }
+    clock_apply(static_cast<uint8_t>(theme), static_cast<uint8_t>(amp), static_cast<uint8_t>(gain));
+    return SendOk(req);
+}
+
+esp_err_t ShiftPost(httpd_req_t* req) {
+    if (req->content_len == 0 || req->content_len > 80) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "格式不对");
+    }
+    char buf[81] = {};
+    int got = 0;
+    const int need = static_cast<int>(req->content_len);
+    while (got < need) {
+        const int n = httpd_req_recv(req, buf + got, need - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "没传完");
+        }
+        got += n;
+    }
+    buf[got] = 0;
+    char on[8] = {};
+    char off[8] = {};
+    const int days = GrabNum(buf, "days", 0);
+    if (!GrabQuoted(buf, "on", on, sizeof(on)) || !GrabQuoted(buf, "off", off, sizeof(off)) ||
+        !shift_apply(static_cast<uint8_t>(days), on, off)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "班次不对");
+    }
+    return SendOk(req);
+}
+
 esp_err_t GifPost(httpd_req_t* req) {
     if (req->content_len < static_cast<size_t>(GifUploadBytes(1)) ||
         req->content_len > static_cast<size_t>(GifUploadBytes(kGifMaxFrames))) {
@@ -1334,7 +1504,7 @@ bool StartServer() {
     config.server_port = 80;
     config.max_open_sockets = 7;
     config.send_wait_timeout = 10;
-    config.max_uri_handlers = 19;
+    config.max_uri_handlers = 22;
     config.lru_purge_enable = true;
     config.stack_size = 6144;
     config.recv_wait_timeout = 15;
@@ -1369,6 +1539,10 @@ bool StartServer() {
         .uri = "/flame", .method = HTTP_POST, .handler = FlamePost, .user_ctx = nullptr};
     const httpd_uri_t bars = {
         .uri = "/bars", .method = HTTP_POST, .handler = BarsPost, .user_ctx = nullptr};
+    const httpd_uri_t clock = {
+        .uri = "/clock", .method = HTTP_POST, .handler = ClockPost, .user_ctx = nullptr};
+    const httpd_uri_t shift = {
+        .uri = "/shift", .method = HTTP_POST, .handler = ShiftPost, .user_ctx = nullptr};
     const httpd_uri_t flower = {
         .uri = "/flower", .method = HTTP_POST, .handler = FlowerPost, .user_ctx = nullptr};
     const httpd_uri_t pendulum = {
@@ -1394,6 +1568,8 @@ bool StartServer() {
     httpd_register_uri_handler(s_server, &count);
     httpd_register_uri_handler(s_server, &flame);
     httpd_register_uri_handler(s_server, &bars);
+    httpd_register_uri_handler(s_server, &clock);
+    httpd_register_uri_handler(s_server, &shift);
     httpd_register_uri_handler(s_server, &flower);
     httpd_register_uri_handler(s_server, &pendulum);
     httpd_register_uri_handler(s_server, &air);

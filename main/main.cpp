@@ -10,6 +10,7 @@
 #include "bars_scene.hpp"
 #include "mic.hpp"
 #include "clock_scene.hpp"
+#include "shift_scene.hpp"
 #include "count_scene.hpp"
 #include "photo_scene.hpp"
 #include "provision_scene.hpp"
@@ -17,7 +18,7 @@
 #include "wifi_provision.hpp"
 #include "flame_scene.hpp"
 #include "firefly_scene.hpp"
-#include "moon_scene.hpp"
+#include "solar_scene.hpp"
 #include "petal_scene.hpp"
 #include "dandelion_scene.hpp"
 #include "firework_scene.hpp"
@@ -52,7 +53,7 @@ constexpr const char* kTag = "app";
 constexpr uint8_t kPhoto = 15;
 constexpr uint8_t kProvision = 16;
 // 17 起是后加的场景。配网编号保持 16，避免已写入 NVS 的场景号错位。
-constexpr uint8_t kSceneCount = 25;
+constexpr uint8_t kSceneCount = 26;
 
 // 有凭证但连不上时，等这么久就自动开热点。多半是密码填错了，
 // 没有这条兜底的话设备会一直安静地重连，用户完全看不出出了什么问题。
@@ -75,7 +76,7 @@ const char* SceneName(uint8_t scene) {
         case 7:
             return "firefly";
         case 8:
-            return "moon";
+            return "solar";
         case 9:
             return "dandelion";
         case 10:
@@ -106,6 +107,8 @@ const char* SceneName(uint8_t scene) {
             return "mochi";
         case 24:
             return "pendulum";
+        case 25:
+            return "shift";
         default:
             return "?";
     }
@@ -114,7 +117,7 @@ const char* SceneName(uint8_t scene) {
 uint8_t NextScene(uint8_t cur) {
     // 照片之后接新场景，配网留在轮播最后。
     constexpr uint8_t kCycle[] = {
-        0,  1,  2,  3,  4,  6,  7,  8,  9,  10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23, 24, 16,
+        0,  1,  2,  3,  4,  6,  7,  8,  9,  10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 16,
     };
     constexpr int n = static_cast<int>(sizeof(kCycle));
     for (int i = 0; i < n; ++i) {
@@ -302,7 +305,7 @@ extern "C" void app_main(void) {
         if (scene != 2) {
             tree_release();
         }
-        if (scene != 0 && scene != 3 && scene != 23) {
+        if (scene != 0 && scene != 3 && scene != 11 && scene != 23) {
             mic_release();
         }
         if (scene != 4) {
@@ -341,13 +344,13 @@ extern "C" void app_main(void) {
         } else if (scene == 7) {
             firefly_frame(dt);
         } else if (scene == 8) {
-            moon_frame(dt);
+            solar_frame(dt);
         } else if (scene == 9) {
             dandelion_frame(dt);
         } else if (scene == 10) {
             petal_frame(dt);
         } else if (scene == 11) {
-            clock_frame(dt);
+            clock_frame(dt, entered);
         } else if (scene == 13 || scene == 14) {
             count_year_frame(dt, entered);
         } else if (scene == kPhoto) {
@@ -373,6 +376,8 @@ extern "C" void app_main(void) {
             mochi_frame(dt, entered);
         } else if (scene == 24) {
             pendulum_frame(dt);
+        } else if (scene == 25) {
+            shift_frame();
         }
         entered = false;
         tank_care_flush();
