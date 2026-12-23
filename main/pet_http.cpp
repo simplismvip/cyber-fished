@@ -217,7 +217,7 @@ constexpr char kPage[] =
     "<button type=button onclick=\"fishAct('cast')\">钓鱼</button>"
     "<button type=button id=tank_reel onclick=\"fishAct('reel')\">抬杆</button>"
     "</div>"
-    "<small>屏幕停在鱼缸时，饲料从水面落下。长按机身按键也同样喂一次。健康、温度和氧气只显示在这里。</small></section>"
+    "<small>屏幕停在鱼缸时，饲料从水面落下。健康、温度和氧气只显示在这里。</small></section>"
     "<section id=photo hidden>"
     "<header class=hero><h1>像素照片</h1><p class=tagline>裁切预览，生成后交给板子</p></header>"
     "<div class=cols>"
