@@ -12,6 +12,7 @@
 #include "shift_scene.hpp"
 #include "count_scene.hpp"
 #include "photo_scene.hpp"
+#include "provision_policy.hpp"
 #include "provision_scene.hpp"
 #include "status_led.hpp"
 #include "wifi_provision.hpp"
@@ -50,13 +51,9 @@ constexpr const char* kTag = "app";
 // 临时巡检：上电自动轮切场景并打帧率；测完改 0 再烧正式固件。
 #define SCENE_BENCH 0
 constexpr uint8_t kPhoto = 15;
-constexpr uint8_t kProvision = 16;
+constexpr uint8_t kProvision = kProvisionSceneId;
 // 17 起是后加的场景。配网编号保持 16，避免已写入 NVS 的场景号错位。
 constexpr uint8_t kSceneCount = 26;
-
-// 有凭证但连不上时，等这么久就自动开热点。多半是密码填错了，
-// 没有这条兜底的话设备会一直安静地重连，用户完全看不出出了什么问题。
-constexpr int64_t kStaGiveupUs = 20LL * 1000000LL;
 
 const char* SceneName(uint8_t scene) {
     switch (scene) {
@@ -185,9 +182,10 @@ extern "C" void app_main(void) {
         scene = 6;
         SaveScene(scene);
     }
-    // 配网成功后场景号仍是 16，下次开机又停在「配网」。已经有凭证就回鱼缸。
-    if (scene == kProvision && wifi_has_credentials()) {
-        scene = 0;
+    // 没账号也能正常用。有账号且上次停在配网页时，回到鱼缸。开机不自动开热点。
+    const ProvisionBoot boot = provision_boot(scene, wifi_has_credentials());
+    if (boot.scene != scene) {
+        scene = boot.scene;
         SaveScene(scene);
     }
     ESP_LOGI(kTag, "boot scene %s (%u)", SceneName(scene), static_cast<unsigned>(scene));
@@ -195,19 +193,6 @@ extern "C" void app_main(void) {
     bool entered = true;
     // 帧缓冲先分配，再开 Wi-Fi，避免堆被协议栈切碎。
     wifi_start();
-#if !SCENE_BENCH
-    // 尚无凭证时自动开 SoftAP，避免手机连到已关闭的缓存热点。
-    const bool have_creds = wifi_has_credentials();
-    if (!have_creds) {
-        scene = kProvision;
-        SaveScene(scene);
-        wifi_provision_start();
-        ESP_LOGW(kTag, "无 Wi-Fi 凭证，已开 SoftAP，请连接后打开 192.168.4.1");
-    }
-    const int64_t sta_deadline = esp_timer_get_time() + kStaGiveupUs;
-    // 本次开机只自动开一次热点。用户取消配网后不再反复拉起，免得变成死循环。
-    bool portal_opened = !have_creds;
-#endif
 
     int64_t last = esp_timer_get_time();
 #if SCENE_BENCH
@@ -228,10 +213,10 @@ extern "C" void app_main(void) {
 
         aht20_poll();
         pet_http_poll();
+        wifi_provision_poll();
         {
             const ProvState prov = wifi_provision_state();
-            if (prov == ProvState::Portal || prov == ProvState::Saving ||
-                prov == ProvState::Rebooting) {
+            if (prov != ProvState::Idle) {
                 status_led_set(LedPattern::Provision);
             } else {
                 status_led_set(LedPattern::Off);
@@ -281,25 +266,15 @@ extern "C" void app_main(void) {
                 ESP_LOGI(kTag, "scene %s", SceneName(scene));
             }
 #endif
-        } else if (ev == ButtonEvent::Long && scene == 0) {
-            tank_feed();
-        } else if (ev == ButtonEvent::Long && scene == kProvision) {
+        } else if (ev == ButtonEvent::Long) {
+            // 任意画面长按都进配网。喂鱼改由网页完成。
+            if (scene != kProvision) {
+                scene = kProvision;
+                SaveScene(scene);
+            }
             provision_handle_long();
             entered = true;
         }
-
-#if !SCENE_BENCH
-        // 凭证存在却一直连不上：多半是密码错了。等一会儿自动开热点让用户重配，
-        // 否则设备会一直安静地重连，用户看不出出了什么问题。
-        if (!portal_opened && esp_timer_get_time() >= sta_deadline && !wifi_connected()) {
-            portal_opened = true;
-            scene = kProvision;
-            SaveScene(scene);
-            entered = true;
-            wifi_provision_start();
-            ESP_LOGW(kTag, "STA 长时间连不上，已开 SoftAP，请重新配置 Wi-Fi");
-        }
-#endif
 
         if (scene != 2) {
             tree_release();

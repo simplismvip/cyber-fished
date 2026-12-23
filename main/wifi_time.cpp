@@ -7,8 +7,12 @@
 #include <esp_log.h>
 #include <esp_netif.h>
 #include <esp_sntp.h>
+#include <esp_timer.h>
 #include <esp_wifi.h>
 #include <nvs.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <atomic>
 #include <cstdio>
@@ -22,7 +26,15 @@ constexpr const char* kNvsNs = "wifi";
 constexpr const char* kNvsSsid = "ssid";
 constexpr const char* kNvsPass = "pass";
 
+// SSID 上限 32 字节、密码上限 64 字节，都可能刚好占满驱动字段、结尾没有 '\0'。
+// 缓冲区多留 1 字节，nvs_get_str 才能把满长度的值读回来。
+constexpr size_t kSsidMax = sizeof(wifi_config_t::sta.ssid);
+constexpr size_t kPassMax = sizeof(wifi_config_t::sta.password);
+constexpr size_t kSsidCap = kSsidMax + 1;
+constexpr size_t kPassCap = kPassMax + 1;
+
 std::atomic<bool> s_up{false};
+std::atomic<bool> s_hold{false};
 std::atomic<uint32_t> s_ip_addr{0};
 bool s_sntp = false;
 bool s_wifi_inited = false;
@@ -46,11 +58,15 @@ void StartSntp() {
 
 void OnEvent(void*, esp_event_base_t base, int32_t id, void* data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        if (!s_hold.load()) {
+            esp_wifi_connect();
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_up = false;
         s_ip_addr.store(0);
-        esp_wifi_connect();
+        if (!s_hold.load()) {
+            esp_wifi_connect();
+        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && data != nullptr) {
         const auto* ev = static_cast<ip_event_got_ip_t*>(data);
         s_ip_addr.store(ev->ip_info.ip.addr);
@@ -83,15 +99,72 @@ bool NvsReadCredentials(char* ssid, size_t ssid_len, char* pass, size_t pass_len
     return ssid_len > 0 && ssid[0] != '\0';
 }
 
+// netif、事件循环、STA netif、驱动初始化、事件处理器，全部幂等。
+bool EnsureWifiReady() {
+    esp_netif_init();
+    esp_event_loop_create_default();
+    if (!s_sta_netif) {
+        if (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") == nullptr) {
+            if (esp_netif_create_default_wifi_sta() == nullptr) {
+                ESP_LOGE(kTag, "create sta netif failed");
+                return false;
+            }
+        }
+        s_sta_netif = true;
+    }
+
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    const esp_err_t err = esp_wifi_init(&init);
+    // 配网路径已经 esp_wifi_init 过，这里会拿到 INVALID_STATE，属于正常重入。
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(kTag, "wifi init: %s", esp_err_to_name(err));
+        return false;
+    }
+    s_wifi_inited = true;
+    if (!s_handlers) {
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &OnEvent, nullptr);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &OnEvent, nullptr);
+        s_handlers = true;
+    }
+    return true;
+}
+
+// 满长度的 SSID / 密码会把驱动字段占满、结尾没有 '\0'，所以按长度 memcpy，
+// 不能用 snprintf（它会截断成少一个字节，存进去的就是错的凭证）。
+// 存储模式设成 RAM：esp_wifi_set_config 默认会写进驱动自己的 NVS，
+// 配网试连的错凭证会残留在那里，掉电重启后可能被驱动重新用上。
+void ApplyStaConfig(const char* ssid, const char* pass) {
+    wifi_config_t cfg = {};
+    size_t ssid_len = std::strlen(ssid);
+    if (ssid_len > kSsidMax) {
+        ssid_len = kSsidMax;
+    }
+    size_t pass_len = pass != nullptr ? std::strlen(pass) : 0;
+    if (pass_len > kPassMax) {
+        pass_len = kPassMax;
+    }
+    std::memcpy(cfg.sta.ssid, ssid, ssid_len);
+    if (pass_len > 0) {
+        std::memcpy(cfg.sta.password, pass, pass_len);
+    }
+    cfg.sta.threshold.authmode = pass_len > 0 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    cfg.sta.pmf_cfg.capable = true;
+    cfg.sta.pmf_cfg.required = false;
+
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_config(WIFI_IF_STA, &cfg);
+}
+
 }  // namespace
 
 void wifi_start() {
-    char ssid[sizeof(wifi_config_t::sta.ssid)] = {};
-    char pass[sizeof(wifi_config_t::sta.password)] = {};
+    char ssid[kSsidCap] = {};
+    char pass[kPassCap] = {};
 
     if (FISH_WIFI_SSID[0] != '\0') {
-        std::strncpy(ssid, FISH_WIFI_SSID, sizeof(ssid) - 1);
-        std::strncpy(pass, FISH_WIFI_PASS, sizeof(pass) - 1);
+        std::snprintf(ssid, sizeof(ssid), "%s", FISH_WIFI_SSID);
+        std::snprintf(pass, sizeof(pass), "%s", FISH_WIFI_PASS);
     } else if (!NvsReadCredentials(ssid, sizeof(ssid), pass, sizeof(pass))) {
         ESP_LOGI(kTag, "未配置 Wi-Fi，时间场景显示 --:-- 。配网或编辑 main/wifi_config.h 后重新编译");
         return;
@@ -102,36 +175,13 @@ void wifi_start() {
         return;
     }
 
-    esp_netif_init();
-    esp_event_loop_create_default();
-    if (!s_sta_netif) {
-        esp_netif_create_default_wifi_sta();
-        s_sta_netif = true;
-    }
-
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    esp_err_t err = esp_wifi_init(&init);
-    // 配网路径已经 esp_wifi_init 过，这里会拿到 INVALID_STATE，属于正常重入。
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(kTag, "wifi init: %s", esp_err_to_name(err));
+    if (!EnsureWifiReady()) {
         return;
     }
-    s_wifi_inited = true;
-    if (!s_handlers) {
-        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &OnEvent, nullptr);
-        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &OnEvent, nullptr);
-        s_handlers = true;
-    }
-
-    wifi_config_t cfg = {};
-    snprintf(reinterpret_cast<char*>(cfg.sta.ssid), sizeof(cfg.sta.ssid), "%s", ssid);
-    snprintf(reinterpret_cast<char*>(cfg.sta.password), sizeof(cfg.sta.password), "%s", pass);
-    cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    cfg.sta.pmf_cfg.capable = true;
-    cfg.sta.pmf_cfg.required = false;
-
-    esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    s_hold.store(false);
+    s_up = false;
+    s_ip_addr.store(0);
+    ApplyStaConfig(ssid, pass);
     esp_wifi_start();
     esp_wifi_set_ps(WIFI_PS_NONE);
     esp_log_level_set("wifi", ESP_LOG_WARN);
@@ -164,8 +214,8 @@ bool wifi_has_credentials() {
     if (FISH_WIFI_SSID[0] != '\0') {
         return true;
     }
-    char ssid[sizeof(wifi_config_t::sta.ssid)] = {};
-    char pass[sizeof(wifi_config_t::sta.password)] = {};
+    char ssid[kSsidCap] = {};
+    char pass[kPassCap] = {};
     return NvsReadCredentials(ssid, sizeof(ssid), pass, sizeof(pass));
 }
 
@@ -176,6 +226,16 @@ void wifi_sta_suspend() {
     esp_wifi_disconnect();
     esp_wifi_stop();
     s_up = false;
+    s_ip_addr.store(0);
+}
+
+void wifi_sta_hold(bool hold) {
+    s_hold.store(hold);
+    if (hold && s_wifi_inited) {
+        esp_wifi_disconnect();
+        s_up = false;
+        s_ip_addr.store(0);
+    }
 }
 
 bool wifi_save_credentials(const char* ssid, const char* pass) {
@@ -185,10 +245,10 @@ bool wifi_save_credentials(const char* ssid, const char* pass) {
     if (pass == nullptr) {
         pass = "";
     }
-    if (std::strlen(ssid) > sizeof(wifi_config_t::sta.ssid) - 1) {
+    if (std::strlen(ssid) > kSsidMax) {
         return false;
     }
-    if (std::strlen(pass) > sizeof(wifi_config_t::sta.password) - 1) {
+    if (std::strlen(pass) > kPassMax) {
         return false;
     }
     nvs_handle_t handle = 0;
@@ -204,4 +264,35 @@ bool wifi_save_credentials(const char* ssid, const char* pass) {
     }
     nvs_close(handle);
     return err == ESP_OK;
+}
+
+bool wifi_try_connect(const char* ssid, const char* pass, int timeout_ms) {
+    if (ssid == nullptr || ssid[0] == '\0') {
+        return false;
+    }
+    if (!EnsureWifiReady()) {
+        return false;
+    }
+    // 先停干净再配：保证后面的 STA_START 事件一定会触发一次 esp_wifi_connect()，
+    // 也保证不会沿用上一次连接的残留状态。
+    esp_wifi_stop();
+    s_hold.store(false);
+    s_up = false;
+    s_ip_addr.store(0);
+    ApplyStaConfig(ssid, pass);
+    if (esp_wifi_start() != ESP_OK) {
+        ESP_LOGE(kTag, "try connect: wifi_start failed");
+        return false;
+    }
+    esp_wifi_set_ps(WIFI_PS_NONE);
+
+    // 只认本次尝试自己拿到的 IP：上面已经把 s_up / s_ip_addr 清零。
+    const int64_t deadline = esp_timer_get_time() + static_cast<int64_t>(timeout_ms) * 1000;
+    while (esp_timer_get_time() < deadline) {
+        if (s_up.load() && s_ip_addr.load() != 0) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    return s_up.load() && s_ip_addr.load() != 0;
 }

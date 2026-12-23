@@ -188,7 +188,7 @@ constexpr char kPage[] =
     "</style></head><body><main>"
     "<section id=tank hidden><h1>鱼缸</h1><p class=line id=tank_line>……</p>"
     "<button onclick=\"act('feed')\">喂鱼</button>"
-    "<small>屏幕停在鱼缸时，饲料从水面落下。长按机身按键也同样喂一次。</small></section>"
+    "<small>屏幕停在鱼缸时，饲料从水面落下。</small></section>"
     "<section id=photo hidden>"
     "<header class=hero><h1>像素照片</h1><p class=tagline>裁切预览，生成后交给板子</p></header>"
     "<div class=cols>"

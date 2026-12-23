@@ -52,6 +52,13 @@ void OnSample(void*) { Sample(); }
 
 }  // namespace
 
+void button_flush() {
+    portENTER_CRITICAL(&s_mux);
+    s_head = 0;
+    s_count = 0;
+    portEXIT_CRITICAL(&s_mux);
+}
+
 void button_init() {
     const gpio_num_t pin = static_cast<gpio_num_t>(BOARD_BOOT_GPIO);
     // GPIO9 是启动脚，复位后可能还被 hold 住，外部按键就拉不动。
