@@ -12,7 +12,8 @@
  *
  * 调色板分区：0-15 夜空 / 16-31 暖光 / 32-47 木柴 / 48-55 星 / 56-255 火焰
  *
- * 热场只在火苗场景里申请，拆成几段小块，避免一次要一整块 26KB。
+ * 热场只在火苗场景里申请。分辨率减半后整场不到 8KB，再拆成小块，
+ * 联网后剩余堆不够 27KB 时也能画出来。绘制时再拉回原来的屏幕范围。
  * 调色板、暖光、随机和木柴是固定表，放在闪存里。
  * 颜色直接写进已有的 RGB565 帧缓冲，不再另留整屏索引。
  */
@@ -24,9 +25,10 @@
 
 /* ------------------------------------------------------------ 几何常量 */
 #define SCR      CF_W
-#define FW       160                 /* 火场宽 */
-#define FH       164                 /* 火场高，绘制时拉到整屏高 */
+#define FW       80                  /* 火场宽，绘制时拉到 160 */
+#define FH       80                  /* 火场高，绘制时拉到整屏高 */
 #define FSX      40                  /* 火场在屏幕上的左边 */
+#define FSW      160                 /* 火场在屏幕上的宽度 */
 #define LW       124                 /* 木柴窗口 */
 #define LH       38
 #define LX       58
@@ -208,8 +210,8 @@ void cf_set_color(uint8_t r, uint8_t g, uint8_t b)
 void cf_default_cfg(cf_cfg_t *c)
 {
     c->heat   = 215;
-    c->base_w = 70;
-    c->cool   = 1;
+    c->base_w = 35;
+    c->cool   = 2;
     c->lat    = 1;
     c->breath = 140;
     c->wind   = 2;
@@ -279,7 +281,7 @@ void cf_step(uint32_t t, const cf_cfg_t *c)
     /* 风：每行累积横移（越高摆幅越大）。每帧重算，不占堆。 */
     for (y = 0; y < FH; y++) {
         const int hf = FH - 1 - y;
-        wind[y] = (int16_t)((cf_sin(t * 26u + (uint32_t)y * 700u) * ((hf * hf) >> 6) * c->wind) >> 18);
+        wind[y] = (int16_t)((cf_sin(t * 26u + (uint32_t)y * 700u) * ((hf * hf) >> 4) * c->wind) >> 18);
     }
 
     /* 火源：最底一行 */
@@ -288,8 +290,8 @@ void cf_step(uint32_t t, const cf_cfg_t *c)
             const int dx = x - cx, ad = dx < 0 ? -dx : dx;
             if (ad < cw) {
                 const int e = 255 - ((ad * 255) / cw);
-                int w = cf_sin((uint32_t)x * 2400u + t * 420u)
-                      + (cf_sin((uint32_t)x * 4600u + t * 700u) >> 1);
+                int w = cf_sin((uint32_t)x * 4800u + t * 420u)
+                      + (cf_sin((uint32_t)x * 9200u + t * 700u) >> 1);
                 w = 128 + ((w * c->breath) >> 13);
                 int h = (((e * w) >> 8) * c->heat) >> 8;
                 h += (int)(cf_rand((uint32_t)x * 3u + t * 11u) & 31) - 12;
@@ -312,7 +314,7 @@ void cf_step(uint32_t t, const cf_cfg_t *c)
             int v = FieldRow(y + 1)[sx];
             const int dx2 = x - cx, ad2 = dx2 < 0 ? -dx2 : dx2;
             /* 上半段少收一点侧向冷却，火舌到顶时还占得住宽度 */
-            int lat = (ad2 * ad2 * c->lat) >> 9;
+            int lat = (ad2 * ad2 * c->lat) >> 7;
             if (y < (FH >> 1)) lat >>= 1;
             v -= c->cool + ((r >> 2) & 1) + lat;
             FieldRow(y)[x] = (uint8_t)(v > 0 ? v : 0);
@@ -393,19 +395,18 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
         }
     }
 
-    /* 火焰：164 行热场拉到 240 行，火舌顶到屏幕上沿 */
+    /* 火焰：半分辨率热场拉回原来的 160×240 区域，火舌顶到屏幕上沿 */
     for (int sy = 0; sy < SCR; sy++) {
         const int fy = (sy * FH) / SCR;
         const uint8_t *src = FieldRow(fy);
-        uint16_t *row = &dst[sy * SCR + FSX];
-        for (x = 0; x < FW; x++) {
-            const int h = src[x];
+        for (int sx = 0; sx < FSW; sx++) {
+            const int h = src[(sx * FW) / FSW];
             if (h < TH) continue;
             int idx = 56 + (((h - TH) * 199) / (255 - TH));
             if (idx > 255) idx = 255;
             /* 色带开头几档是黑的，盖上去会在暖底上挖出黑洞 */
             if (idx < 64) continue;
-            row[x] = pal[(uint8_t)idx];
+            dst[sy * SCR + FSX + sx] = pal[(uint8_t)idx];
         }
     }
 
@@ -419,9 +420,9 @@ void cf_render(uint32_t t, const cf_cfg_t *c, uint16_t *dst)
                 if (!m) continue;
                 const int lx = x + LX;
                 if (m == 255) { dst[ly * SCR + lx] = pal[32]; continue; }
-                const int fx = lx - FSX, fy = (ly * FH) / SCR;
+                const int fx = ((lx - FSX) * FW) / FSW, fy = (ly * FH) / SCR;
                 int hot = 0;
-                if (fx >= 0 && fx < FW && fy >= 0 && fy < FH) hot = FieldRow(fy)[fx];
+                if (lx >= FSX && fx >= 0 && fx < FW && fy >= 0 && fy < FH) hot = FieldRow(fy)[fx];
                 const int top = (y == 0) || ((kCfMask[(y - 1) * LW + x] >> 6) != (m >> 6));
                 const int grain = cf_rand((uint32_t)x * 5u + (uint32_t)y * 7u) & 15;
                 int li;
