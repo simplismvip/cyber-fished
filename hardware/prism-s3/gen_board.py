@@ -13,36 +13,40 @@ NETLIST = ROOT / "prism-s3" / "output" / "netlist.net"
 OUT = ROOT / "prism-s3" / "prism-s3.kicad_pcb"
 FP = Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/footprints")
 
-# Front: USB at Y=0, screen header on the right, side buttons at Y=50.
-# Back: S3 antenna toward the left edge, mic on the left at the enclosure vent,
-# AHT20 under the left floor opening. Optional sensors may be left empty.
+# Front: USB at Y=0, screen header on the right, speaker header below the screen,
+# side buttons at Y=50.
+# Back: S3 antenna toward the left edge, mic below the screen so the acoustic
+# hole is open, AHT20 under the left floor opening, 74AHCT125 beside the amp.
+# Optional sensors may be left empty.
 PLACES = {
     "J1": ("Connector_USB", "USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal", 25.0, 3.6, 180, "F"),
     "J2": ("Connector_PinHeader_2.54mm", "PinHeader_1x08_P2.54mm_Vertical", 43.86, 16.11, 0, "F"),
-    "J3": ("Connector_PinHeader_2.54mm", "PinHeader_1x02_P2.54mm_Vertical", 46.2, 38.5, 0, "F"),
+    "J3": ("Connector_PinHeader_2.54mm", "PinHeader_1x02_P2.54mm_Vertical", 46.2, 43.6, 0, "F"),
     "SW1": ("Button_Switch_THT", "SW_Tactile_SPST_Angled_PTS645Vx58-2LFS", 27.25, 48.2, 180, "F"),
     "SW2": ("Button_Switch_THT", "SW_Tactile_SPST_Angled_PTS645Vx58-2LFS", 40.5, 48.2, 180, "F"),
     "U1": ("prism-s3", "ESP32-S3-WROOM-1", 13.3, 18.0, 270, "B"),
-    "U2": ("Sensor_Audio", "InvenSense_ICS-43434-6_3.5x2.65mm", 4.6, 32.2, 90, "B"),
+    "U2": ("Sensor_Audio", "InvenSense_ICS-43434-6_3.5x2.65mm", 5.0, 44.0, 90, "B"),
     "U3": ("Package_SO", "SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.41x3.3mm", 34.5, 35.0, 0, "B"),
     "U4": ("Sensor_Motion", "InvenSense_QFN-24_4x4mm_P0.5mm", 33.0, 22.0, 0, "B"),
     "U5": ("Package_DFN_QFN", "DFN-6-1EP_3x3mm_P1mm_EP1.5x2.4mm", 10.5, 40.8, 0, "B"),
     "U6": ("Package_TO_SOT_SMD", "SOT-223-3_TabPin2", 36.0, 10.5, 180, "B"),
+    "U7": ("Package_SO", "SOIC-14_3.9x8.7mm_P1.27mm", 18.5, 35.0, 90, "B"),
     "D1": ("LED_SMD", "LED_0805_2012Metric", 36.5, 41.5, 0, "B"),
     "R1": ("Resistor_SMD", "R_0805_2012Metric", 28.4, 9.8, 90, "B"),
     "R2": ("Resistor_SMD", "R_0805_2012Metric", 24.0, 40.5, 0, "B"),
     "R3": ("Resistor_SMD", "R_0805_2012Metric", 33.5, 4.5, 0, "B"),
     "R4": ("Resistor_SMD", "R_0805_2012Metric", 38.5, 4.5, 0, "B"),
-    "R5": ("Resistor_SMD", "R_0805_2012Metric", 8.2, 32.2, 90, "B"),
+    "R5": ("Resistor_SMD", "R_0805_2012Metric", 8.8, 47.3, 0, "B"),
     "R6": ("Resistor_SMD", "R_0805_2012Metric", 28.4, 17.4, 90, "B"),
     "R7": ("Resistor_SMD", "R_0805_2012Metric", 28.4, 21.0, 90, "B"),
     "R8": ("Resistor_SMD", "R_0805_2012Metric", 36.5, 39.2, 0, "B"),
+    "R9": ("Resistor_SMD", "R_0805_2012Metric", 29.5, 40.0, 90, "B"),
     "C1": ("Capacitor_SMD", "C_0805_2012Metric", 40.6, 23.4, 90, "B"),
     "C2": ("Capacitor_SMD", "C_0805_2012Metric", 40.4, 16.6, 90, "B"),
     "C3": ("Capacitor_SMD", "C_0805_2012Metric", 28.4, 13.6, 90, "B"),
     "C4": ("Capacitor_SMD", "C_0805_2012Metric", 28.4, 24.6, 90, "B"),
     "C5": ("Capacitor_SMD", "C_0805_2012Metric", 28.8, 29.8, 0, "B"),
-    "C6": ("Capacitor_SMD", "C_0805_2012Metric", 8.2, 29.4, 0, "B"),
+    "C6": ("Capacitor_SMD", "C_0805_2012Metric", 13.6, 46.8, 0, "B"),
     "C7": ("Capacitor_SMD", "C_1206_3216Metric", 34.5, 30.4, 0, "B"),
     "C8": ("Capacitor_SMD", "C_0805_2012Metric", 39.4, 30.4, 0, "B"),
     "C9": ("Capacitor_SMD", "C_0805_2012Metric", 14.2, 40.8, 90, "B"),
@@ -50,6 +54,7 @@ PLACES = {
     "C11": ("Capacitor_SMD", "C_0805_2012Metric", 37.2, 22.0, 90, "B"),
     "C12": ("Capacitor_SMD", "C_0805_2012Metric", 33.0, 27.6, 0, "B"),
     "C13": ("Capacitor_SMD", "C_0805_2012Metric", 37.6, 17.6, 0, "B"),
+    "C14": ("Capacitor_SMD", "C_0805_2012Metric", 18.5, 29.6, 0, "B"),
 }
 
 
@@ -149,6 +154,7 @@ def route_board(board):
         "USB_D+": 0, "USB_D-": 0, "CC1": 0, "CC2": 0,
         "MPU_CPOUT": 1, "MPU_REGOUT": 1, "LED_A": 1, "IO48": 1,
         "I2S_WS": 2, "I2S_SCK": 2, "I2S_SD": 2, "I2S_DOUT": 2, "I2S_BCLK": 2, "I2S_LRC": 2,
+        "AMP_DOUT": 2, "AMP_BCLK": 2, "AMP_LRC": 2, "AMP_CTRL": 2,
         "LCD_SCK": 3, "LCD_MOSI": 3, "LCD_CS": 3, "LCD_DC": 3, "LCD_RST": 3,
         "I2C_SDA": 4, "I2C_SCL": 4, "MPU_INT": 4,
         "EN": 5, "IO0": 5, "SPK+": 5, "SPK-": 5,
