@@ -162,8 +162,8 @@ bool display_init() {
 
     esp_lcd_panel_io_handle_t io = nullptr;
     esp_lcd_panel_io_spi_config_t io_cfg = {};
-    io_cfg.cs_gpio_num = BOARD_LCD_CS;
-    io_cfg.dc_gpio_num = BOARD_LCD_DC;
+    io_cfg.cs_gpio_num = static_cast<gpio_num_t>(BOARD_LCD_CS);
+    io_cfg.dc_gpio_num = static_cast<gpio_num_t>(BOARD_LCD_DC);
     io_cfg.spi_mode = 0;
     io_cfg.pclk_hz = BOARD_LCD_PCLK_HZ;
     io_cfg.trans_queue_depth = 2;
@@ -178,7 +178,7 @@ bool display_init() {
     }
 
     esp_lcd_panel_dev_config_t panel_cfg = {};
-    panel_cfg.reset_gpio_num = BOARD_LCD_RST;
+    panel_cfg.reset_gpio_num = static_cast<gpio_num_t>(BOARD_LCD_RST);
     panel_cfg.rgb_ele_order = BOARD_LCD_BGR ? LCD_RGB_ELEMENT_ORDER_BGR : LCD_RGB_ELEMENT_ORDER_RGB;
     panel_cfg.data_endian =
         BOARD_LCD_LITTLE_ENDIAN ? LCD_RGB_DATA_ENDIAN_LITTLE : LCD_RGB_DATA_ENDIAN_BIG;

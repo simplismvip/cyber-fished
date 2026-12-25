@@ -186,7 +186,7 @@
 
 ## 烧录
 
-需要 ESP-IDF 5.5，目标芯片是 ESP32-C3，Flash 为 4MB。
+当前开发环境是 ESP-IDF 6.1.1，目标芯片是 ESP32-C3，Flash 为 4MB。工程已按 6.1 适配：屏幕 CS、DC、RST 按 `gpio_num_t` 传入。本机已用这套环境编译并烧录通过。
 
 ```bash
 . $IDF_PATH/export.sh
@@ -194,6 +194,8 @@ idf.py set-target esp32c3
 idf.py build
 idf.py -p /dev/cu.usbmodemXXXX flash
 ```
+
+`IDF_PATH` 指向 ESP-IDF 6.1.1。
 
 串口名按自己的电脑改。打开 USB 串口会让 C3 复位，烧录之外不必一直开着监视器。
 
