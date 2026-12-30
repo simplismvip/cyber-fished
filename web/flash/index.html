@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>刷新固件 · Fished</title>
+  <link rel="stylesheet" href="./style.css?v=flow3" />
+</head>
+<body>
+  <main class="page">
+    <header class="hero">
+      <p class="eyebrow">Fished</p>
+      <h1>刷新摆件固件</h1>
+      <p class="lead">用 USB 线把摆件接到电脑，点选下面的固件即可重装。刷写会<strong>清空全部数据</strong>，再写入新固件。不用安装开发环境。</p>
+    </header>
+
+    <section class="card">
+      <h2>开始之前</h2>
+      <ol class="steps">
+        <li>使用<strong>能传数据的 USB 线</strong>，<strong>只充电的线不行</strong>。</li>
+        <li>用<strong>电脑</strong>上的 <strong>Chrome</strong> 或 <strong>Edge</strong> 打开本页。<strong>Safari</strong> 和 <strong>iPhone</strong> 不能刷机。</li>
+        <li>把摆件接到电脑。如果系统询问是否允许访问串口，选择<strong>允许</strong>。</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>可用固件</h2>
+      <p class="hint">刷写会清空已保存的 <strong>Wi-Fi</strong>、<strong>图片</strong>和<strong>动图</strong>，过程中<strong>不要拔线</strong>。</p>
+      <div class="firmware-list" id="firmwareList">
+        <p class="status">正在读取固件列表…</p>
+      </div>
+      <ol class="flow" id="flow" hidden>
+        <li data-step="port">选择串口</li>
+        <li data-step="download">下载固件</li>
+        <li data-step="write">刷写固件</li>
+        <li data-step="boot">重启板子</li>
+      </ol>
+      <div class="progress" id="progressWrap" hidden>
+        <div class="progress-bar" id="progressBar"></div>
+      </div>
+      <p class="status" id="status">等待选择固件。</p>
+      <pre class="log" id="log" hidden></pre>
+    </section>
+
+    <section class="card">
+      <h2>刷完以后</h2>
+      <ol class="steps">
+        <li>看到“<strong>已重装完成</strong>”后，等屏幕重新亮起。这时应回到鱼缸，之前上传的图片不会再出现。如果没亮，<strong>拔掉 USB 再插上</strong>。</li>
+        <li>需要联网时，任意画面<strong>长按 BOOT</strong>，重新配网。</li>
+        <li>手机连接屏幕上的热点，打开配网页，选择家里的 <strong>2.4G Wi-Fi</strong>。</li>
+      </ol>
+    </section>
+  </main>
+  <script type="module" src="./app.js?v=flow3"></script>
+</body>
+</html>

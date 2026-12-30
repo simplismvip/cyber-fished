@@ -1,0 +1,17 @@
+{
+  "firmwares": [
+    {
+      "id": "current",
+      "name": "最新固件",
+      "version": "2026-12-30",
+      "chip": "ESP32-C3",
+      "summary": "现在工程里的最新固件。刷写会清空全部数据后重装。",
+      "parts": [
+        { "path": "./firmware/current/bootloader.bin", "address": 0 },
+        { "path": "./firmware/current/partition-table.bin", "address": 32768 },
+        { "path": "./firmware/current/fished.bin", "address": 65536 },
+        { "path": "./firmware/current/ota_data_initial.bin", "address": 4128768 }
+      ]
+    }
+  ]
+}

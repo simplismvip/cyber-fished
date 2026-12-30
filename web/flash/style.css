@@ -1,0 +1,224 @@
+:root {
+  --bg: #f4f0e6;
+  --ink: #1d1a16;
+  --muted: #6b645b;
+  --card: #fffdf8;
+  --line: #e4dccb;
+  --accent: #1f6b4a;
+  --accent-ink: #f7fff9;
+  --warn: #8a4b12;
+  --bar: #d9d0bf;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--ink);
+  background:
+    radial-gradient(circle at top left, #fff8ea 0, transparent 36%),
+    var(--bg);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+}
+
+.page {
+  width: min(720px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: 48px 0 72px;
+}
+
+.hero { margin-bottom: 28px; }
+
+.eyebrow {
+  margin: 0 0 8px;
+  color: var(--accent);
+  letter-spacing: 0.16em;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+h1, h2 { margin: 0; font-weight: 700; }
+
+h1 { font-size: 36px; line-height: 1.2; }
+
+h2 { font-size: 20px; }
+
+.lead, .steps, .hint, .status, .note {
+  color: var(--muted);
+  line-height: 1.7;
+}
+
+.lead strong,
+.steps strong,
+.hint strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.hint { margin: 10px 0 0; }
+
+.firmware-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.firmware-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.firmware-card:hover,
+.firmware-card:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.firmware-card:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.firmware-main {
+  display: grid;
+  gap: 4px;
+}
+
+.firmware-main strong { font-size: 18px; }
+
+.firmware-main em,
+.firmware-main span {
+  color: var(--muted);
+  font-style: normal;
+  line-height: 1.5;
+}
+
+.firmware-action {
+  flex: none;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.lead { margin: 12px 0 0; font-size: 16px; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 22px 22px 18px;
+  margin-bottom: 16px;
+}
+
+.steps {
+  margin: 12px 0 0;
+  padding-left: 20px;
+}
+
+.action-copy p { margin: 10px 0 0; }
+
+.note { color: var(--warn); }
+
+.flash-btn {
+  margin-top: 18px;
+  border: 0;
+  border-radius: 999px;
+  padding: 12px 22px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.flash-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.flow {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flow[hidden] {
+  display: none;
+}
+
+.flow li {
+  padding: 10px 8px;
+  border-radius: 12px;
+  background: #f6f1e6;
+  color: var(--muted);
+  text-align: center;
+  font-size: 14px;
+}
+
+.flow li.active {
+  background: #e7f3ec;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.flow li.done {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+.progress {
+  margin-top: 16px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bar);
+  overflow: hidden;
+}
+
+.progress-bar {
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+
+.status { margin: 12px 0 0; }
+
+.log {
+  margin: 12px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 12px;
+  background: #1d1a16;
+  color: #f4f0e6;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 640px) {
+  h1 { font-size: 30px; }
+  .page { padding-top: 28px; }
+  .firmware-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .flow {
+    grid-template-columns: 1fr 1fr;
+  }
+}
